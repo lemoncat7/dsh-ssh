@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { TerminalBootstrapEcho } from '../lib/terminal-bootstrap-echo.js'
 import { directoryPromptHook } from '../lib/terminal-shell-integration.js'
 
@@ -71,4 +72,31 @@ test('decorated markers and failed wrapped matches preserve all unrelated raw ou
     let result = ''; for (const c of raw) result += passthrough.push(c)
     assert.equal(result + passthrough.flush(), raw)
   }
+})
+
+test('dev Bash soft-wrap overlaps and final-row repaint do not expose bootstrap text', () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/terminal-readline-redraw.json', import.meta.url), 'utf8'))
+  const tagStart = start.replaceAll('test', fixture.token)
+  const tagEnd = end.replaceAll('test', fixture.token)
+  const done = completed.replaceAll('test', fixture.token)
+  const script = command.replaceAll('test', fixture.token)
+  const after = '\r\n\x1b[?2004l\r\x1b]1337;CurrentDir=/home/dev\x07' + done + '\r\nreal error\r\n$ '
+  for (const size of [1, 2, 7, 128, 65536]) {
+    const filter = new TerminalBootstrapEcho(script, tagStart, tagEnd, done)
+    const input = 'banner\r\n$ ' + fixture.echo + after
+    let output = ''
+    for (let i = 0; i < input.length; i += size) output += filter.push(input.slice(i, i + size))
+    assert.equal(output + filter.flush(), 'banner\r\n$ ' + after.replace(done, ''), `chunk size ${size}`)
+  }
+})
+
+test('redraws inside the start tag match but unexpected echo characters remain visible', () => {
+  const echo = command.slice(0, 9) + '\r' + command.slice(6)
+  const filter = new TerminalBootstrapEcho(command, start, end, completed)
+  let output = ''
+  for (const char of echo + '\r\n' + completed) output += filter.push(char)
+  assert.equal(output + filter.flush(), '\r\n')
+  const wrong = echo + '\rNOT-BOOTSTRAP\r\n' + completed
+  const mismatch = new TerminalBootstrapEcho(command, start, end, completed)
+  assert.equal(mismatch.push(wrong) + mismatch.flush(), wrong)
 })
