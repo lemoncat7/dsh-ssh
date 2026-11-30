@@ -6,10 +6,14 @@ export function currentHumanText(events: readonly SessionEvent[], turn: number):
   let start = -1
   for (let i = events.length - 1; i >= 0; i--) { const e = events[i]; if (e?.type === 'turn/start' && e.data.turn === turn) { start = i; break } }
   if (start < 0) return undefined
-  const entered = events.slice(start + 1).filter(e => {
+  const following = events.slice(start + 1)
+  const end = following.findIndex(e => e.type === 'turn/start')
+  const entered = (end < 0 ? following : following.slice(0, end)).filter(e => {
     if (e.type !== 'user/message') return false
     const source: { kind: string; form?: string } = e.data.source
-    return source.kind !== 'runtime-context' && source.form !== 'recall'
+    // Catalogs, time/model notices and recalls may follow the actual human input.
+    // They neither replace that input nor constitute a new authorization answer.
+    return source.kind === 'user' && source.form !== 'recall'
   })
   const latest = entered.at(-1)
   if (latest?.type !== 'user/message' || latest.data.source.kind !== 'user') return undefined

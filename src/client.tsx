@@ -272,6 +272,10 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
   const currentSessionId = sessionId === undefined ? undefined : String(sessionId)
   const [profiles, setProfiles] = useState<ProfileView[]>([])
   const [injection, setInjection] = useState<InjectionView | null>(null)
+  const sidebarSession = useRef(currentSessionId)
+  sidebarSession.current = currentSessionId
+  const sidebarGeneration = useRef(0)
+  const sidebarAccessVersion = useRef(0)
   const [open, setOpen] = useState(false)
   const remoteOpen = useSyncExternalStore(props.controller.subscribe, props.controller.isOpen)
   const activityOpen = useSyncExternalStore(
@@ -279,18 +283,25 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
     () => currentSessionId !== undefined && props.activityController.isOpen(currentSessionId),
   )
   useEffect(() => subscribeSessionAccess(value => {
-    if (value.sessionId === currentSessionId) setInjection(value)
+    if (value.sessionId === currentSessionId) { sidebarAccessVersion.current++; setInjection(value) }
   }), [currentSessionId])
-  useEffect(() => {
-    let disposed = false
+  const refreshSidebar = useCallback(async (): Promise<boolean> => {
+    const id = sidebarSession.current, generation = ++sidebarGeneration.current, accessVersion = sidebarAccessVersion.current
     // Independent reads must not waterfall; a previous session must not win
     // a race and overwrite the current session's mount information.
-    void Promise.all([
-      loadProfiles().catch(() => []),
-      sessionId === undefined ? Promise.resolve(null) : loadInjection(String(sessionId)).catch(() => null),
-    ]).then(([next, access]) => { if (!disposed) { setProfiles(next); setInjection(access) } })
-    return () => { disposed = true }
-  }, [sessionId, remoteOpen])
+    try {
+      const [next, access] = await Promise.all([loadProfiles(), id === undefined ? Promise.resolve(null) : loadInjection(id)])
+      if (id !== sidebarSession.current || generation !== sidebarGeneration.current) return false
+      setProfiles(next)
+      if (accessVersion === sidebarAccessVersion.current) setInjection(access)
+      return true
+    } catch { return false }
+  }, [])
+  useEffect(() => {
+    void refreshSidebar()
+    return () => { sidebarGeneration.current++ }
+  }, [currentSessionId, remoteOpen, refreshSidebar])
+  useWorkspaceRefresh(refreshSidebar)
   const availableProfiles = injection === null || injection.sessionId !== currentSessionId ? [] : injection.profileIds.map(profileId => profiles.find(profile => profile.id === profileId)).filter((profile): profile is ProfileView => profile !== undefined)
   useEffect(() => {
     if (currentSessionId === undefined || !canSubscribeActivity(currentSessionId, injection)) return

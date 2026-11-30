@@ -12,7 +12,17 @@ export type SessionWorkspaceResolver = (sessionId: string) => string | undefined
 export class SshStore {
   private revision = randomBytes(16).toString('hex')
   workspaceRevision(): string { return this.revision }
-  markWorkspaceChanged(): void { this.revision = randomBytes(16).toString('hex') }
+  private readonly revisionListeners = new Set<(revision: string) => void>()
+  markWorkspaceChanged(): void {
+    this.revision = randomBytes(16).toString('hex')
+    for (const listener of this.revisionListeners) {
+      try { listener(this.revision) } catch { /* A disconnected UI cannot interrupt a durable update. */ }
+    }
+  }
+  subscribeWorkspaceRevision(listener: (revision: string) => void): () => void {
+    this.revisionListeners.add(listener)
+    return () => { this.revisionListeners.delete(listener) }
+  }
   private state: SshState
   private queue: Promise<unknown> = Promise.resolve()
   private readonly listeners = new Set<(previous: SshState, next: SshState) => void>()

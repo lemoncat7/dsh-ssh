@@ -58,6 +58,13 @@ test('plugin messages, quoted instructions and old human turns never grant acces
   assert.equal(consentMatches('请让石火到 fnos 检查磁盘',host,'石火'),true)
   assert.equal(consentMatches('请让别的伙伴到 fnos 检查磁盘',host,'石火'),false)
 })
+test('only actual human messages within the requested turn supply consent',()=>{
+ const start=turn=>({type:'turn/start',data:{turn}})
+ const events=[start(1),message('检查一下'),message('挂载 fnos','model-selection'),message('1','time-context'),start(2),message('2')]
+ assert.equal(currentHumanText(events,1),'检查一下')
+ assert.equal(currentHumanText([start(1),message('1','model-selection'),message('挂载 fnos','skill-catalog')],1),undefined)
+ assert.equal(currentHumanText([start(1),message('old'),start(2),message('1','tool-jobs')],2),undefined)
+})
 test('completion, stop, error, disposal and config changes revoke direct access',async()=>{
   for(const revoke of [f=>f.end(),f=>f.controller.abort(),f=>f.handlers.get('agent/error')({agent:f.agent}),f=>f.handlers.get('agent/disposed')({agent:f.agent}),f=>f.setProfile({...host,host:'10.0.0.1'})]){
     const f=fixture();await f.start();await f.request();revoke(f);await assert.rejects(f.command(),/没有有效/);assert.equal(f.connections(),0);f.dispose()

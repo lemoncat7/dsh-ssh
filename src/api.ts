@@ -21,6 +21,7 @@ import { normalizeRemoteDirectory, setSessionDirectory } from './directory.js'
 import { AiTerminalManager, BrowserTerminalManager } from './terminal.js'
 import { parseTemporarySshCommand } from './temporary-terminal.js'
 import { streamTerminalOutput } from './terminal-stream.js'
+import { streamWorkspaceEvents } from './workspace-events.js'
 import { normalizeGitHubProxy } from './github-http.js'
 import { listSftpDirectory, openSftpFile, readSftpFilePreview, statSftpPath, uploadSftpFile } from './sftp.js'
 import { ActivityEventBus, streamActivityEvents } from './activity-events.js'
@@ -125,6 +126,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     res.setHeader('Cache-Control', 'no-store')
     return sendJson(res, 200, { revision: runtime.store.workspaceRevision() })
   }
+  if (method === 'GET' && relative === 'workspace-events') return streamWorkspaceEvents(req, res, runtime.store)
   if (relative === 'group-proxies') {
     if (method === 'DELETE') {
       requireMutationHeader(req)

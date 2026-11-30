@@ -17,3 +17,16 @@ test('workspace refresh shares requests, refreshes all consumers and retries fai
   stopA(); stopB(); const previousReads = reads
   await monitor.check(); assert.equal(reads, previousReads)
 })
+
+test('a pushed revision during an in-flight read is checked again before completing', async () => {
+  let release, reads = 0, refreshed = 0
+  const monitor = new WorkspaceRefresh(() => ++reads === 1 ? new Promise(resolve => { release = resolve }) : Promise.resolve('new'))
+  const stop = monitor.subscribe(async () => { refreshed++ })
+  const pending = monitor.check()
+  const invalidated = monitor.invalidate()
+  release('old')
+  await Promise.all([pending, invalidated])
+  assert.equal(reads, 2); assert.equal(refreshed, 2)
+  await monitor.check(); assert.equal(refreshed, 2)
+  stop()
+})

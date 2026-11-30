@@ -11,6 +11,7 @@ import {TemporaryTaskScopes} from './temporary-task-scopes.js'
 import {withMountedProfiles} from './project-mounts.js'
 import { TemporaryTaskAccess, type PartnerTaskResolver, type TaskTarget } from './temporary-task-access.js'
 import type { RegisterOperation } from './tool-entry.js'
+import { askNativeAuthorization, canAskNativeAuthorization, type NativeUserQuestions } from './authorization-question.js'
 
 /** Resolve only explicit identifiers; ambiguous numeric shortcuts never pick a host. */
 export function resolveTemporaryHost(profiles: SshProfile[], target: string): SshProfile {
@@ -90,7 +91,7 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
   const output = { schema: { type: 'string' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }] }
   disposers.push(register(defineTool({
     name: 'ssh_request_temporary_access',
-    description: '申请已保存主机的 SSH 访问。普通聊天即可选择 1 挂载到当前会话、2 临时授权本次任务、0 取消，不使用弹窗。先执行申请，原样展示返回的 scope 与 choices；用户回复后以完全相同的 target/task/taskId 重试。系统只承认真实发起人的选择，不能由模型选择模式或伪造同意。明确说挂载或临时访问某主机时可直接按真实授意执行。临时授权覆盖当前工作及其真实原生子 agent/后台任务，完成、取消或最长60分钟后收回。已挂载或本任务已获授权时不再重复询问。跨伙伴看板任务先创建 autoRun=false 的任务并指定执行者，再带 taskId 申请。授权后按返回的 tool 执行。',
+    description: '申请已保存主机的 SSH 访问。插件自动适配宿主原生选项：DSH 页面弹窗、支持的渠道消息选项；不支持时返回 1 挂载到当前会话、2 临时授权本次任务、0 取消。先执行申请，若返回未授权则完整展示 scope 与 choices；用户回复后以完全相同的 target/task/taskId 重试，不另调用提问工具或重复确认。只承认原发起人通过原生接口或真实消息作出的选择，不能由模型选模式或伪造同意。挂载自动切为单独配置并保留继承挂载。明确说挂载或临时访问某主机时可直接执行。临时授权覆盖当前工作及其真实原生子 agent/后台任务，完成、取消或最长60分钟后收回。已获授权不重复询问。跨伙伴看板任务先创建 autoRun=false 的任务并指定执行者，再带 taskId 申请。授权后按返回的 tool 执行。',
     parameters: { target: { type: 'string', required: true }, task: { type: 'string', required: true, description: 'The concrete task requested by the user.' }, taskId: { type: 'string', description: 'Optional exact planned board task ID for a designated executor. Create it with autoRun=false before requesting access.' } },
     output,
     isConcurrencySafe: () => false,
@@ -118,17 +119,27 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       const same=!!previous&&previous.expiresAt>Date.now()&&previous.turn<current.turn&&nextAuthorizationAnswer(exec.agent.session.snapshotEvents(),previous.turn,current.turn,human!.actor)&&previous.identity===identity&&previous.taskId===target?.taskId&&previous.scope===target?.scope&&previous.text===args.task.trim()
       const reply=human&&same?pendingAuthorizationChoice(human.text):undefined
       const explicit=human?explicitAuthorizationChoice(human.text,profile):undefined
-      const choice=reply??(target&&!consentMatches(human?.text,profile,target.companionName)?undefined:explicit)
-      if(choice==='cancel'){pending.delete(key);return JSON.stringify({granted:false,cancelled:true,profileId:profile.id,instruction:'用户已取消，不执行、不重复申请。'})}
+      let choice=reply??(target&&!consentMatches(human?.text,profile,target.companionName)?undefined:explicit)
+      let nativeConfirmed=false
+      const scope=`需要访问「${profile.name}」（${profile.username}@${profile.host}:${profile.port}），任务：${args.task.trim()}。${target?`执行伙伴：${target.companionName}；任务：${target.title}（${target.taskId}）。`:''}临时授权允许执行命令修改文件；挂载沿用本会话的命令、终端及文件权限，保留继承挂载并切为单独配置。`
       if(!choice){
         if(pending.size>=256&&!pending.has(key))throw new Error('待确认申请过多，请稍后重试')
         // An internal notice cannot replace a real human's pending authorization.
-        if(human)pending.set(key,{identity,...(target?{taskId:target.taskId,scope:target.scope}:{}),text:args.task.trim(),turn:current.turn,actor:human.actor,expiresAt:Date.now()+600000})
-        return JSON.stringify({granted:false,code:'SSH_USER_CONSENT_REQUIRED',profileId:profile.id,
-          scope:`需要访问「${profile.name}」（${profile.username}@${profile.host}:${profile.port}），任务：${args.task.trim()}。${target?`执行伙伴：${target.companionName}；任务：${target.title}（${target.taskId}）。`:''}临时授权允许执行命令修改文件；挂载沿用本会话的命令、终端及文件权限。`,
+        if(human){
+          const request={identity,...(target?{taskId:target.taskId,scope:target.scope}:{}),text:args.task.trim(),turn:current.turn,actor:human.actor,expiresAt:Date.now()+600000}
+          pending.set(key,request)
+          const questions=ctx.get('userQuestions' as never) as NativeUserQuestions|undefined
+          if(typeof questions?.ask==='function'&&canAskNativeAuthorization(exec.agent.session.snapshotEvents(),questions)){
+            choice=await askNativeAuthorization(questions,exec.agent,scope,AbortSignal.any([current.signal,exec.signal,AbortSignal.timeout(600000)]))
+            if(pending.get(key)!==request||request.expiresAt<=Date.now())throw new Error('授权申请已失效，请重新申请。')
+            nativeConfirmed=choice!==undefined
+          }
+        }
+        if(!choice)return JSON.stringify({granted:false,code:'SSH_USER_CONSENT_REQUIRED',profileId:profile.id,presentation:'message-options',scope,
           choices:[{value:'1',label:'挂载到当前会话'},{value:'2',label:'临时授权本次任务'},{value:'0',label:'取消'}],
-          instruction:'请在普通聊天中完整展示 scope 和三个选项，等待原发起人回复 1、2 或 0；同意/可以按临时授权处理。不要调用提问弹窗。原发起人的下一条回复后用相同 target、task、taskId 重试，不能由模型选模式；确认有效期10分钟。'})
+          instruction:'当前入口未提供可用的原生选择，直接在当前消息中完整展示 scope 和三个选项，等待原发起人回复 1、2 或 0；同意/可以按临时授权处理。不要另开弹窗或要求把数字改成长句。原发起人的下一条回复后用相同 target、task、taskId 重试，不能由模型选模式；确认有效期10分钟。'})
       }
+      if(choice==='cancel'){pending.delete(key);return JSON.stringify({granted:false,cancelled:true,profileId:profile.id,instruction:'用户已取消，不执行、不重复申请。'})}
       if(turns.get(id)!==current||current.signal.aborted||exec.signal.aborted)throw new Error('任务已结束，授权未生效。')
       if(!store.profile(profile.id)||fingerprint(store.profile(profile.id)!)!==identity)throw new Error('主机配置已改变，请重新确认授权。')
       if(choice==='mount'){
@@ -143,7 +154,7 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       }else if(!target){scopes.grant(id,current.turn,profile);current.grants.set(profile.id,identity)}
       if(target)tasks.grant(target,profile,id)
       pending.delete(key)
-      return JSON.stringify({granted:true,mode:choice,authorization:reply?'human-confirmed-request':'current-human-message',profileId:profile.id,name:profile.name,host:profile.host,...(target?{taskId:target.taskId,companion:target.companionName}:{}),expires:choice==='mount'?'until-session-unmount':target?'one-task-execution-max-60-minutes':'current-work-and-native-children-max-60-minutes',tool:'ssh_temporary_exec'})
+      return JSON.stringify({granted:true,mode:choice,authorization:nativeConfirmed?'native-user-choice':reply?'human-confirmed-request':'current-human-message',profileId:profile.id,name:profile.name,host:profile.host,...(target?{taskId:target.taskId,companion:target.companionName}:{}),expires:choice==='mount'?'until-session-unmount':target?'one-task-execution-max-60-minutes':'current-work-and-native-children-max-60-minutes',tool:'ssh_temporary_exec'})
     },
   })))
   disposers.push(register(defineTool({

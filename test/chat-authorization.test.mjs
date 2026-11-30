@@ -8,10 +8,10 @@ import {registerSshTools} from '../lib/tools.js'
 import {TemporaryTaskScopes} from '../lib/temporary-task-scopes.js'
 import {humanAuthorizationContext,commandAuthorized,profileIdentity} from '../lib/chat-authorization.js'
 const host={id:'h',name:'开发 VM',host:'127.0.0.1',port:22,username:'test',authType:'agent',proxy:{type:'none'},keepAliveIntervalMs:0,connectTimeoutMs:5000,terminalType:'xterm',tags:[],createdAt:1,updatedAt:1}
-async function fixture(t){
+async function fixture(t,workspaceId){
  const root=await mkdtemp(join(tmpdir(),'ssh-chat-auth-'));t.after(()=>rm(root,{recursive:true,force:true}))
  const path=join(root,'state.json'),settings={allowPublicBind:false,defaultCommandTimeoutMs:1000,maxOutputChars:1000}
- const store=await SshStore.open(path,settings);await store.update(s=>s.profiles.push(host))
+ const store=await SshStore.open(path,settings,()=>workspaceId);await store.update(s=>s.profiles.push(host))
  const handlers=new Map(),defs=new Map(),registry=new Map(),services=new Map();let events=[],turn=0,connections=0
  const agent={session:{id:'s',header:{cwd:root},snapshotEvents:()=>events}};registry.set('s',agent)
  const ctx={agents:{list:()=>[]},get:name=>name==='agents'?{get:id=>registry.get(id)}:services.get(name),provide:(name,v)=>{services.set(name,v);return()=>{}},on:(name,fn)=>{const set=handlers.get(name)??new Set();set.add(fn);handlers.set(name,set);return()=>set.delete(fn)},tools:{register:d=>{defs.set(d.name,d);return()=>defs.delete(d.name)}}}
@@ -19,15 +19,97 @@ async function fixture(t){
  const emit=async(name,...args)=>{for(const f of handlers.get(name)??[])await f(...args,async()=>({}))}
  const dispose=registerSshTools(ctx,store,{connect:async()=>{connections++;throw Error('network reached')}},{},{activity:()=>[]});t.after(dispose)
  const call=async(tool,args={},who=agent)=>JSON.parse(await defs.get('ssh').execute({action:'call',tool,arguments:args},{...exec,agent:who}))
- const input=async(text,actor='owner')=>{
+ const input=async(text,actor='owner',transport='legacy-channel')=>{
   turn++;const id='message-'+turn
-  events.push({type:'turn/start',data:{turn}},{type:'plugin:dsh-partner/input-origin',data:{messageId:id,channelId:'channel',userId:actor,imageRequest:text}},{type:'user/message',data:{id,source:{kind:'user'},content:[{type:'text',text}]}})
+  events.push({type:'turn/start',data:{turn}})
+  if(!['web','anywhere','anywhere-api'].includes(transport))events.push({type:'plugin:dsh-partner/input-origin',data:{messageId:id,channelId:'channel',userId:actor,imageRequest:text,...(transport==='channel'?{routeId:'channel-route'}:{})}})
+  events.push({type:'user/message',data:{id,source:{kind:'user',...(transport==='web'?{rpcId:'web-rpc'}:transport==='anywhere-api'?{rpcId:'bridge-rpc',clientMessageId:'aa-message'}:{})},content:[{type:'text',text}]}})
   await emit('agent/pre-step',{agent,turn,signal:controller.signal})
  }
  const request=()=>call('ssh_request_temporary_access',{target:'h',task:'检查磁盘'})
  const end=async()=>emit('session/event',agent.session,{type:'turn/end',data:{turn,reason:{kind:'completed'}}})
- return {store,path,settings,agent,registry,ctx,defs,handlers,services,input,request,call,emit,end,connections:()=>connections,controller}
+ const notice=(kind,text)=>events.push({type:'user/message',data:{id:'notice-'+events.length,source:{kind},content:[{type:'text',text}]}})
+ return {store,path,settings,agent,registry,ctx,defs,handlers,services,input,notice,request,call,emit,end,connections:()=>connections,controller}
 }
+test('catalog, clock and model-switch notices preserve the pending request and accept the first human 1',async t=>{
+ const f=await fixture(t);await f.input('连接开发 VM')
+ for(const kind of ['skill-catalog','time-context','model-selection'])f.notice(kind,'系统通知：1')
+ assert.equal((await f.request()).granted,false)
+ await f.end();await f.input('1')
+ f.notice('time-context','系统时间更新');f.notice('model-selection','模型已切换')
+ assert.equal((await f.request()).mode,'mount')
+ assert.deepEqual(f.store.injection('s').profileIds,['h'])
+})
+test('confirmed chat mount detaches project inheritance and retains its existing hosts and directories',async t=>{
+ const f=await fixture(t,'workspace')
+ await f.store.update(s=>{
+  s.profiles.push({...host,id:'inherited',name:'Inherited'})
+  s.remoteProjects.push({id:'project',profileId:'inherited',name:'app',path:'/srv/app',createdAt:1,updatedAt:1})
+  s.workspaceMounts=[{workspaceId:'workspace',revision:'one',profileIds:['inherited'],mountedProjectIds:{inherited:['project']},workingProjectIds:{inherited:'project'}}]
+ })
+ const before=f.store.workspaceMounts('s')
+ assert.equal(f.store.sessionAccess('s').mountMode,'inherit')
+ await f.input('检查磁盘');await f.request();await f.end();await f.input('1')
+ assert.equal((await f.request()).mode,'mount')
+ const access=f.store.injection('s')
+ assert.equal(access.mountMode,'independent');assert.deepEqual(access.profileIds,['inherited','h'])
+ assert.deepEqual(access.mountedProjectIds.inherited,['project']);assert.equal(access.workingDirectories.inherited,'/srv/app')
+ assert.deepEqual(f.store.workspaceMounts('s'),before)
+ assert.deepEqual(f.store.injection('other').profileIds,['inherited'])
+})
+test('native Web and channel options mount in one call and reuse access without asking twice',async t=>{
+ for(const transport of ['web','channel']){
+  const f=await fixture(t,'workspace');let asked=0
+  f.services.set('userQuestions',{async ask(request){
+   asked++;assert.equal(request.agent,f.agent);assert.equal(request.signal.aborted,false)
+   const question=request.questions[0];assert.match(question.detail,/开发 VM/);assert.match(question.detail,/检查磁盘/)
+   return {answers:[{id:question.id,selected:['挂载到当前会话']}]}
+  }})
+  await f.input('检查磁盘','owner',transport)
+  const result=await f.request();assert.equal(result.mode,'mount');assert.equal(result.authorization,'native-user-choice')
+  assert.equal(f.store.injection('s').mountMode,'independent')
+  assert.equal((await f.request()).authorization,'existing-scope');assert.equal(asked,1)
+ }
+})
+test('native temporary, cancel and skipped answers do not save mounts',async t=>{
+ for(const selected of [['临时授权本次任务'],['取消'],[]]){
+  const f=await fixture(t)
+  f.services.set('userQuestions',{ask:async request=>({answers:[{id:request.questions[0].id,selected}]})})
+  await f.input('检查磁盘','owner','web');const result=await f.request()
+  if(selected[0]==='临时授权本次任务')assert.equal(result.mode,'temporary');else assert.equal(result.cancelled,true)
+  assert.equal(f.store.injection('s'),undefined);assert.equal(f.connections(),0)
+ }
+})
+test('unavailable native Web questions and older Anywhere bridges fall back to one numbered message answer',async t=>{
+ for(const transport of ['web','anywhere','anywhere-api']){
+  const f=await fixture(t);let asked=0
+  f.services.set('userQuestions',{async ask(){asked++;throw Object.assign(new Error('No answerer'),{code:'NO_PROVIDER'})}})
+  await f.input('检查磁盘','owner',transport)
+  assert.equal((await f.request()).presentation,'message-options')
+  assert.equal(asked,transport==='web'?1:0)
+  await f.end();await f.input('1','owner',transport);assert.equal((await f.request()).mode,'mount')
+  assert.equal(asked,transport==='web'?1:0)
+ }
+})
+test('an Anywhere bridge with the native observer can present host options',async t=>{
+ const f=await fixture(t);let asked=0
+ f.services.set('userQuestions',{registerObserver(){},async ask(request){asked++;return {answers:[{id:request.questions[0].id,selected:['临时授权本次任务']}]}}})
+ await f.input('检查磁盘','owner','anywhere-api');assert.equal((await f.request()).mode,'temporary');assert.equal(asked,1)
+ assert.equal(f.store.injection('s'),undefined)
+})
+test('host changes, cancellation and malformed native answers never authorize a stale request',async t=>{
+ for(const action of ['changed','cancelled','wrong-id','multiple']){
+  const f=await fixture(t)
+  f.services.set('userQuestions',{async ask(request){
+   if(action==='changed')await f.store.update(s=>{s.profiles[0].port=2222})
+   if(action==='cancelled')f.controller.abort()
+   return {answers:[{id:action==='wrong-id'?'forged':request.questions[0].id,selected:action==='multiple'?['挂载到当前会话','临时授权本次任务']:['挂载到当前会话']}]}
+  }})
+  await f.input('检查磁盘','owner','web')
+  if(['changed','cancelled'].includes(action))await assert.rejects(f.request());else assert.equal((await f.request()).granted,false)
+  assert.equal(f.store.injection('s'),undefined);assert.equal(f.connections(),0)
+ }
+})
 test('chat choice mounts durably, avoids repeated approval only for that host, and unmount removes its consent',async t=>{
  const f=await fixture(t);await f.input('检查磁盘');const pending=await f.request()
  assert.deepEqual(pending.choices.map(x=>x.value),['1','2','0']);assert.equal(f.store.injection('s'),undefined)
