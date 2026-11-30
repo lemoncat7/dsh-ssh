@@ -95,9 +95,9 @@ test('task lease is single-execution, recipient-bound, expires and reacts to can
   bridge.clear()
 })
 
-test('short consent accepts 1 and simple semantic replies only for the next exact pending request',async()=>{
-  for(const text of ['1','同意','可以','好的','OK']){
-    const f=fixture();await f.start('检查一下');const ask=await f.request();assert.equal(ask.granted,false);assert.match(ask.instruction,/回复 1/);f.end()
+test('short consent accepts 2 and simple semantic replies only for the next exact pending request',async()=>{
+  for(const text of ['2','同意','可以','好的','OK']){
+    const f=fixture();await f.start('检查一下');const ask=await f.request();assert.equal(ask.granted,false);assert.deepEqual(ask.choices.map(c=>c.value),['1','2','0']);f.end()
     await f.start(text);assert.equal((await f.request()).granted,true,text);f.dispose()
   }
   for(const text of ['不要','不同意','1？','可以吗','不是1','他说“1”','1 然后换另一台'])assert.equal(confirmsPending(text),false,text)

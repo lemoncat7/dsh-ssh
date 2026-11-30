@@ -119,6 +119,10 @@ FTP/FTPS 使用 `ftp_profile_create`，`profile.protocol` 为 `ftp`、`ftps-expl
 
 「执行前确认」依赖 DSH 当前会话的审批策略：Workspace Write 的 Ask 策略会显示确认；Full Access 使用 Never 策略，不显示确认，并会直接拒绝被 SSH 插件标记为需要审批的操作。若希望在 Full Access 下直接执行 SSH，请关闭该开关。
 
+### 受限 SSH 命令网关
+
+默认目录 `~` 下的单次命令原样发给服务器，不添加 `cd` 或 `&&`。普通主机选择了其他工作目录时仍执行带引用保护的目录切换。对启用 ForceCommand 等命令白名单的主机，可在主机编辑器打开「原样执行命令」；单次命令忽略所选工作目录，按网关自己的规则执行，不尝试用另一条 SSH 命令切目录。AI 创建主机也可设置 `profile.rawCommand: true`。这不会绕过主机指纹、认证或会话权限。
+
 ### 终端中断与挂起
 
 `ssh_terminal_signal` 支持 `SIGINT`（Ctrl-C）、`SIGQUIT`（Ctrl-\\）和

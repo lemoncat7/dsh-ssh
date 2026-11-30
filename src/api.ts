@@ -702,6 +702,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
         allowLocalUpload: filePermission === 'transfer',
         allowLocalDownload: filePermission === 'transfer',
         permission, requireCommandApproval: body.requireCommandApproval !== false, workingDirectories, workingProjectIds, mountedProjectIds, updatedAt: Date.now(),
+        ...(previous?.commandAuthorizations&&!(previous.requireCommandApproval===false&&body.requireCommandApproval!==false)?{commandAuthorizations:Object.fromEntries(Object.entries(previous.commandAuthorizations).filter(([id])=>profileIds.includes(id)))}:{}),
       }
       await runtime.store.update(state => {
         const stored = state.injections.find(item => item.sessionId === sessionId)

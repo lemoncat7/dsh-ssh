@@ -56,6 +56,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
   const sshLocale = useSshLocale()
   const [form, setForm] = useState(() => ({
     name: profile?.name ?? '',
+    rawCommand: profile?.rawCommand === true,
     sftpMappings: (profile?.sftpPathMappings ?? []).map(item => `${item.terminal} => ${item.sftp}`).join('\n'),
     group: profile?.group ?? '',
     host: profile?.host ?? '',
@@ -89,7 +90,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
   const hostInputRef = useRef<HTMLInputElement>(null)
   const timeoutInputRef = useRef<HTMLInputElement>(null)
 
-  const field = (name: Exclude<keyof typeof form, 'jumpProfileIds'>) => ({
+  const field = (name: Exclude<keyof typeof form, 'jumpProfileIds' | 'rawCommand'>) => ({
     value: form[name],
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
       setForm(value => ({ ...value, [name]: event.target.value }))
@@ -113,6 +114,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     return {
       profile: {
         name: form.name,
+        rawCommand: form.rawCommand,
         sftpPathMappings: parseSftpPathMappings(form.sftpMappings),
         ...(form.group.trim() ? { group: form.group.trim() } : {}),
         host: form.host,
@@ -176,6 +178,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
 
   return <Dialog title={profile === undefined ? t("profile-editor.newSshConnection") : t("client.edit2", [profile.name])} subtitle={t("profile-editor.credentialsAreNotShownAgainAfterSaving")} onClose={onClose}>
     <form className="dsh-ssh-form" onSubmit={event => { void submit(event) }}>
+      <Field label={t("profile-editor.rawCommand")} hint={t("profile-editor.rawCommandHint")}><input type="checkbox" checked={form.rawCommand} onChange={event => setForm(current => ({ ...current, rawCommand: event.target.checked }))} /></Field>
       <div className="dsh-ssh-form-section"><div className="dsh-ssh-form-section-heading"><strong>{t("profile-editor.connectionInfo")}</strong><small>{t("profile-editor.hostAddressAndDisplay")}</small></div>
         <div className="dsh-ssh-form-grid"><Field label={t("client.name")}><input required maxLength={80} placeholder={t("profile-editor.devServer")} {...field('name')} /></Field><Field label={t("profile-editor.group")}><SuggestionInput ariaLabel={t("profile-editor.hostGroup")} maxLength={64} options={groupOptions} placeholder={t("ftp-profile-editor.selectAnExistingGroupOrEnterANewOne")} value={form.group} onChange={group => setForm(current => ({ ...current, group }))} /></Field></div>
         <div className="dsh-ssh-form-grid is-host"><Field label={t("client.host")}><input ref={hostInputRef} required aria-invalid={endpointValidationMessage === undefined ? undefined : true} aria-describedby={endpointValidationMessage === undefined ? undefined : endpointErrorId} placeholder="server.example.com" spellCheck={false} {...field('host')} onBlur={() => setEndpointTouched(true)} />{endpointValidationMessage && <small id={endpointErrorId} className="dsh-ssh-field-error" role="alert">{endpointValidationMessage}</small>}</Field><Field label={t("ftp-profile-editor.port")}><input required aria-invalid={endpointValidationMessage === undefined ? undefined : true} aria-describedby={endpointValidationMessage === undefined ? undefined : endpointErrorId} type="number" inputMode="numeric" min="1" max="65535" {...field('port')} onBlur={() => setEndpointTouched(true)} /></Field></div>

@@ -21,6 +21,7 @@ export async function executeSshCommand(
   maxOutputChars: number,
   signal?: AbortSignal,
   cwd = '~',
+  raw = false,
 ): Promise<ExecResult> {
   if (!command.trim()) throw new Error('command must be non-empty')
   const startedAt = Date.now()
@@ -28,7 +29,7 @@ export async function executeSshCommand(
   try {
     return await execAndCollect(
       connection.client,
-      `${directoryPrelude(cwd)} && ${command}`,
+      raw || cwd === '~' ? command : `${directoryPrelude(cwd)} && ${command}`,
       profileId,
       command,
       cwd,

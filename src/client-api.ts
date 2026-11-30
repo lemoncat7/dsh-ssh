@@ -10,6 +10,7 @@ export function openNativeDirectory(sessionId: string, path: string): Promise<{ 
 
 export interface CredentialView { configured: boolean; writable: boolean; fields: string[]; source: 'profile' | 'vault'; entryId?: string; entryName?: string }
 export interface ProfileView {
+  rawCommand?: boolean
   sftpPathMappings?: import('./sftp-path-mapping.js').SftpPathMapping[]
   id: string; name: string; host: string; port: number; username: string
   group?: string

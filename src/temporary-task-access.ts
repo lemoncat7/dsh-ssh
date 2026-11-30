@@ -13,6 +13,11 @@ interface Ticket { target: TaskTarget; profile: SshProfile; fingerprint: string;
 export class TemporaryTaskAccess {
   private tickets = new Map<string, Ticket>()
   constructor(private readonly profile: (id: string) => SshProfile | undefined, private readonly now = Date.now) {}
+  granted(target:TaskTarget,profile:SshProfile,owner:string):boolean {
+    this.prune()
+    const ticket=this.tickets.get(`${target.taskId}:${profile.id}`)
+    return !!ticket&&ticket.owner===owner&&ticket.target.scope===target.scope&&ticket.target.companionId===target.companionId&&ticket.fingerprint===JSON.stringify(profile)
+  }
   grant(target: TaskTarget, profile: SshProfile, owner: string): void {
     this.prune()
     const key = `${target.taskId}:${profile.id}`

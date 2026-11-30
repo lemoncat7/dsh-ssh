@@ -1,6 +1,8 @@
 /** UI-only catalog. Selected English translations adapted from knownasmobin/dsh-ssh PR #2 (MIT).
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
+  "profile-editor.rawCommand": { "zh": "原样执行命令", "en": "Send commands verbatim" },
+  "profile-editor.rawCommandHint": { "zh": "用于限制命令格式的主机；单次命令不添加目录切换，忽略已选工作目录。", "en": "For restricted command gateways; one-shot commands omit directory changes and ignore the selected working directory." },
   "group-mount.mount": { "zh": "整组挂载", "en": "Mount group" },
   "group-mount.unmount": { "zh": "整组卸载", "en": "Unmount group" },
   "group-mount.count": { "zh": "已挂载 {0} / {1}", "en": "Mounted {0} / {1}" },

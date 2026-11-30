@@ -8,6 +8,7 @@ export type ProxyConfig =
   | { type: 'jump'; profileIds: string[] }
 
 export interface SshProfile {
+  rawCommand?: boolean
   sftpPathMappings?: SftpPathMapping[]
   id: string
   name: string
@@ -93,6 +94,7 @@ export interface WorkspaceMountConfiguration extends WorkspaceMounts {
 }
 
 export interface SessionInjection {
+  commandAuthorizations?: Record<string, string>
   mountMode?: MountMode
   independentMountsSaved?: boolean
   inheritedDirectory?: { workspaceId: string; revision: string; paths: Record<string, string> }
@@ -226,6 +228,7 @@ export interface RemoteProjectDraft {
 }
 
 export interface ProfileDraft {
+  rawCommand?: boolean
   sftpPathMappings?: SftpPathMapping[]
   name: string
   group?: string
@@ -270,11 +273,13 @@ export interface ForwardDraft {
 
 export function normalizeProfileDraft(value: unknown): ProfileDraft {
   const input = record(value, 'profile')
+  if (input.rawCommand !== undefined && typeof input.rawCommand !== 'boolean') throw bad('rawCommand must be boolean')
   if (input.useDefaultConnectTimeout !== undefined && typeof input.useDefaultConnectTimeout !== 'boolean') throw bad('useDefaultConnectTimeout must be boolean')
   const authType = input.authType
   if (authType !== 'password' && authType !== 'private-key' && authType !== 'agent') throw bad('authType must be password, private-key, or agent')
   const proxy = normalizeProxy(input.proxy)
   return {
+    ...(input.rawCommand === undefined ? {} : { rawCommand: input.rawCommand as boolean }),
     name: text(input.name, 'name', 1, 80),
     ...optionalText(input.group, 'group', 1, 64),
     host: text(input.host, 'host', 1, 253),

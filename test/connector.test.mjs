@@ -61,7 +61,7 @@ test('pins a first-seen host key and executes a bounded command', async t => {
   assert.equal(result.exitCode, 0)
   assert.equal(result.command, 'printf test')
   assert.equal(result.cwd, '~')
-  assert.equal(result.stdout, 'ran:cd -- "$HOME" && printf test\n')
+  assert.equal(result.stdout, 'ran:printf test\n')
   assert.equal(result.stderr, 'diagnostic\n')
   assert.equal(result.truncated, false)
 

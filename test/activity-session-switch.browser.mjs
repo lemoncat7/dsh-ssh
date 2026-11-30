@@ -67,7 +67,7 @@ try{
     res.setHeader('content-type','text/html');res.end('<!doctype html><meta charset="utf-8"><style>body{margin:16px;font:14px system-ui}nav{display:flex;gap:12px;margin-bottom:12px}</style><div id="root"></div><script src="/fixture.js"></script>')
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server']})
+  browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.DSH_CHROMIUM_EXECUTABLE?{executablePath:process.env.DSH_CHROMIUM_EXECUTABLE}:{})})
   const results=[]
   for(const strict of [false,true]){
     closed.clear();bases.clear()

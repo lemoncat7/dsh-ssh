@@ -16,6 +16,7 @@ import { registerTemporaryAccess } from './temporary-access.js'
 import { sshEntry, sshOperation } from './tool-entry.js'
 import {profileCreationTools} from './profile-tools.js'
 import type {SshCredentialVault} from './credentials.js'
+import {commandAuthorized} from './chat-authorization.js'
 
 const textOutput = {
   schema: { type: 'string' as const },
@@ -49,6 +50,10 @@ export function registerSshTools(ctx: Context, store: SshStore, connector: SshCo
     if (sessionId === undefined) return next()
     const injection = store.injection(sessionId)
     if (injection?.requireCommandApproval !== true) return next()
+    const args=operation.arguments as {profileId?:string;terminalId?:string}|undefined
+    const profileId=args?.profileId??(args?.terminalId?terminals.activity(sessionId).find(item=>item.terminalId===args.terminalId)?.profileId:undefined)
+    const profile=profileId?store.profile(profileId):undefined
+    if(operation.name.startsWith('ssh_')&&!operation.name.startsWith('ssh_forward_')&&profile&&commandAuthorized(injection,profile))return next()
     return { kind: 'ask', reason: `SSH access to an injected remote host was requested by ${operation.name}.` }
   })
   const disposeVisibility = installModeToolVisibility(ctx, store)
@@ -101,7 +106,7 @@ function execTool(store: SshStore, connector: SshConnector): ToolDefinition {
     requireProfile(store, exec, profileId, 'exec')
     const settings = store.settings()
     const timeout = optionalInteger(args.timeoutMs, 'timeoutMs', 1000, 300_000) ?? settings.defaultCommandTimeoutMs
-    return json(await executeSshCommand(connector, profileId, string(args.command, 'command', 100_000), timeout, settings.maxOutputChars, exec.signal, sessionDirectory(injection, profileId)))
+    return json(await executeSshCommand(connector, profileId, string(args.command, 'command', 100_000), timeout, settings.maxOutputChars, exec.signal, sessionDirectory(injection, profileId), store.profile(profileId)?.rawCommand === true))
   })
 }
 

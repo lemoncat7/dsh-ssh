@@ -5,7 +5,10 @@ import type { SshStore } from './store.js'
 import type { SshConnector } from './connector.js'
 import { executeSshCommand } from './exec.js'
 import { normalizeRemoteDirectory } from './directory.js'
-import { currentHumanText, consentMatches, confirmsPending } from './temporary-consent.js'
+import { consentMatches } from './temporary-consent.js'
+import {profileIdentity,commandAuthorized,humanAuthorizationContext,pendingAuthorizationChoice,explicitAuthorizationChoice,nextAuthorizationAnswer} from './chat-authorization.js'
+import {TemporaryTaskScopes} from './temporary-task-scopes.js'
+import {withMountedProfiles} from './project-mounts.js'
 import { TemporaryTaskAccess, type PartnerTaskResolver, type TaskTarget } from './temporary-task-access.js'
 import type { RegisterOperation } from './tool-entry.js'
 
@@ -21,36 +24,73 @@ export function resolveTemporaryHost(profiles: SshProfile[], target: string): Ss
 }
 
 export function registerTemporaryAccess(ctx: Context, store: SshStore, connector: SshConnector, register: RegisterOperation = tool => ctx.tools.register(tool)): () => void {
-  // No durable injection is changed. Cross-session leases require an exact board task.
+  // Human choices are verified against the exact pending scope; native events own child lineage.
   const turns = new Map<string, { turn: number; signal: AbortSignal; grants: Map<string, string> }>()
-  const pending = new Map<string, { identity: string; taskId?: string; scope?: string; text: string; turn: number; expiresAt: number }>()
+  const pending = new Map<string, { identity: string; taskId?: string; scope?: string; text: string; turn: number; actor: string; expiresAt: number }>()
   const tasks = new TemporaryTaskAccess(id => store.profile(id))
-  const fingerprint = (profile: SshProfile): string => JSON.stringify(profile)
+  const fingerprint = profileIdentity
+  const scopes=new TemporaryTaskScopes(id=>store.profile(id),(owner,id)=>{
+    const jobs=ctx.get('jobs' as never) as {list?:(owner:string)=>Array<{id:string;status:string}>}|undefined
+    return jobs?.list?.(owner).some(job=>job.id===id&&['running','stopping'].includes(job.status))??false
+  })
+  const access=(id:string)=>typeof store.injection==='function'?store.injection(id):undefined
+  const listen=ctx.on.bind(ctx) as unknown as (event:string,fn:(info:any)=>void)=>()=>void
+
   const disposers: Array<() => void> = [
     ctx.on('agent/pre-step', async ({ agent, turn, signal }, next) => {
       const id = agent.session.id
       if (turns.get(id)?.turn !== turn) turns.set(id, { turn, signal, grants: new Map() })
-      return next()
+      const decision=await next()
+      if(decision.kind==='enter')for(const message of decision.messages){
+        if(String(message.source.kind)!=='tool-jobs')continue
+        const text=message.content.find(part=>part.type==='text')
+        const jobId=text?.type==='text'?/^background job ([^\s]+) \(/u.exec(text.text)?.[1]:undefined
+        if(jobId)scopes.resumeJob(id,turn,jobId)
+      }
+      return decision
     }),
     ctx.on('session/event', (session, event) => {
       if (event.type === 'user/message' && event.data.source.kind === 'user' && event.data.content.some(b => b.type === 'text' && /(?:撤销|取消|停止|不要|禁止).*(?:SSH|临时|授权|访问)/iu.test(b.text))) {
-        turns.get(session.id)?.grants.clear(); pending.delete(session.id); tasks.revokeSession(session.id, true)
+        turns.get(session.id)?.grants.clear(); for(const key of pending.keys())if(key.startsWith(session.id+':'))pending.delete(key); tasks.revokeSession(session.id, true);scopes.revoke(session.id,true)
+      }
+      if(String(event.type)==='plugin:dsh-partner/subagent-cleaned'){
+        const data=event.data as unknown as {childId?:string};if(data.childId)scopes.childCleaned(session.id,data.childId)
+      }
+      if(String(event.type)==='job/registered'){
+        const data=event.data as unknown as {jobId?:string;owner?:string};const turn=turns.get(session.id)?.turn
+        if(data.owner===session.id&&data.jobId&&turn!==undefined)scopes.job(session.id,turn,data.jobId)
       }
       if (event.type === 'turn/end') {
+        const turn=turns.get(session.id)?.turn
+        if(event.data.reason.kind==='completed'){if(turn!==undefined)scopes.finishTurn(session.id,turn)}
+        else scopes.revoke(session.id)
         turns.delete(session.id)
         tasks.revokeSession(session.id, event.data.reason.kind !== 'completed')
-        if (event.data.reason.kind !== 'completed') pending.delete(session.id)
+        if (event.data.reason.kind !== 'completed')for(const key of pending.keys())if(key.startsWith(session.id+':'))pending.delete(key)
       }
     }),
-    ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') { turns.delete(agent.session.id); tasks.revokeSession(agent.session.id) } }),
-    ctx.on('agent/error', ({ agent }) => { turns.delete(agent.session.id); pending.delete(agent.session.id); tasks.revokeSession(agent.session.id, true) }),
-    ctx.on('agent/disposed', ({ agent }) => { turns.delete(agent.session.id); pending.delete(agent.session.id); tasks.revokeSession(agent.session.id, true) }),
+    ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') { const turn=turns.get(agent.session.id)?.turn;if(turn!==undefined)scopes.finishTurn(agent.session.id,turn);turns.delete(agent.session.id);tasks.revokeSession(agent.session.id);scopes.prune() } }),
+    ctx.on('agent/error', ({ agent }) => { turns.delete(agent.session.id); for(const key of pending.keys())if(key.startsWith(agent.session.id+':'))pending.delete(key); tasks.revokeSession(agent.session.id, true);scopes.revoke(agent.session.id) }),
+    ctx.on('agent/disposed', ({ agent }) => { turns.delete(agent.session.id); for(const key of pending.keys())if(key.startsWith(agent.session.id+':'))pending.delete(key); tasks.revokeSession(agent.session.id, true);scopes.revoke(agent.session.id) }),
+    listen('subagent/start',info=>{
+      if(info.local===false||typeof info.id!=='string'||typeof info.runId!=='string')return
+      if(access(info.id))return // An explicit child configuration wins over inherited access.
+      const registry=ctx.get('agents') as {get?:(id:string)=>{session:{header:{parentSession?:string}}}}|undefined
+      const parent=registry?.get?.(info.id)?.session.header.parentSession
+      if(!parent)return
+      const turn=turns.get(parent)?.turn??-1
+      for(const profileId of access(parent)?.profileIds??[]){const profile=store.profile(profileId);if(profile&&commandAuthorized(access(parent),profile)&&!scopes.signal(parent,turn,profile))scopes.grant(parent,turn,profile,()=>commandAuthorized(access(parent),profile))}
+      scopes.childStart(parent,turn,info.id,info.runId,info.provider==='partner-background')
+      if(turn<0)scopes.finishTurn(parent,turn)
+    }),
+    listen('subagent/end',info=>{if(typeof info.id==='string'&&typeof info.runId==='string')scopes.childEnd(info.id,info.runId)}),
+    ...(typeof store.subscribe==='function'?[store.subscribe(()=>scopes.prune())]:[]),
     ctx.provide('dshSshTemporaryAccess', { bind: tasks.bind.bind(tasks) }),
   ]
   const output = { schema: { type: 'string' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }] }
   disposers.push(register(defineTool({
     name: 'ssh_request_temporary_access',
-    description: 'Request temporary SSH command access to a saved host explicitly authorized in the CURRENT HUMAN message. The plugin verifies the real message, not your claim of consent; no approval popup is needed. If consent is unclear, show the returned scope and ask the user in chat, then retry only after their reply. For delegation, FIRST create the board task with autoRun=false and an assignee, then pass taskId here; the user must authorize that recipient, or confirm the returned scope. Only after granted=true submit that same task. Without taskId access expires at this turn end. Task grants apply to one execution, at most 60 minutes, never to other tasks or reviewers. Use ssh_temporary_exec; do not change permanent mounts.',
+    description: '申请已保存主机的 SSH 访问。普通聊天即可选择 1 挂载到当前会话、2 临时授权本次任务、0 取消，不使用弹窗。先执行申请，原样展示返回的 scope 与 choices；用户回复后以完全相同的 target/task/taskId 重试。系统只承认真实发起人的选择，不能由模型选择模式或伪造同意。明确说挂载或临时访问某主机时可直接按真实授意执行。临时授权覆盖当前工作及其真实原生子 agent/后台任务，完成、取消或最长60分钟后收回。已挂载或本任务已获授权时不再重复询问。跨伙伴看板任务先创建 autoRun=false 的任务并指定执行者，再带 taskId 申请。授权后按返回的 tool 执行。',
     parameters: { target: { type: 'string', required: true }, task: { type: 'string', required: true, description: 'The concrete task requested by the user.' }, taskId: { type: 'string', description: 'Optional exact planned board task ID for a designated executor. Create it with autoRun=false before requesting access.' } },
     output,
     isConcurrencySafe: () => false,
@@ -69,30 +109,46 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
         if (!resolver) throw new Error('伙伴任务授权桥接尚未就绪，不能将当前会话权限传给其他伙伴')
         target = resolver.resolve(args.taskId, id)
       }
+      const mounted=commandAuthorized(access(id),profile)
+      const inherited=scopes.signal(id,current.turn,profile)||tasks.signal(id,profile)
+      if(target?tasks.granted(target,profile,id):mounted||inherited||current.grants.get(profile.id)===identity)return JSON.stringify({granted:true,mode:!target&&mounted?'mount':'temporary',profileId:profile.id,...(target?{taskId:target.taskId,companion:target.companionName}:{}),authorization:'existing-scope',tool:'ssh_temporary_exec'})
       for (const [key, item] of pending) if (item.expiresAt <= Date.now()) pending.delete(key)
-      const human = currentHumanText(exec.agent.session.snapshotEvents(), current.turn)
-      const previous = pending.get(id)
-      const confirmation = confirmsPending(human) && previous && previous.expiresAt > Date.now() && previous.turn + 1 === current.turn
-        && previous.identity === identity && previous.taskId === target?.taskId && previous.scope === target?.scope && previous.text === args.task.trim()
-      if (!confirmation && !consentMatches(human, profile, target?.companionName)) {
-        if (pending.size >= 256 && !pending.has(id)) throw new Error('待确认申请过多，请稍后重试')
-        pending.set(id, { identity, ...(target ? { taskId: target.taskId, scope: target.scope } : {}), text: args.task.trim(), turn: current.turn, expiresAt: Date.now() + 10 * 60_000 })
-        return JSON.stringify({ granted: false, code: 'SSH_USER_CONSENT_REQUIRED', profileId: profile.id,
-          scope: `临时 SSH：${profile.name}（${profile.username}@${profile.host}:${profile.port}）；${target ? `执行伙伴：${target.companionName}；看板任务：${target.title}（${target.taskId}）；` : '仅当前会话；'}任务：${args.task.trim()}。允许远程命令修改文件，不永久挂载。`,
-          instruction: '未授予权限。向用户完整展示上述范围，并提示“回复 1 或同意即可”。仅下一轮用户确认有效，以完全相同的 target、task 和 taskId 重试；不需要弹窗，禁止伪造确认或改换范围。确认最长有效期 10 分钟。' })
+      const human=humanAuthorizationContext(exec.agent.session.snapshotEvents(),current.turn)
+      const key=id+':'+(human?.actor??'unknown'),previous=pending.get(key)
+      const same=!!previous&&previous.expiresAt>Date.now()&&previous.turn<current.turn&&nextAuthorizationAnswer(exec.agent.session.snapshotEvents(),previous.turn,current.turn,human!.actor)&&previous.identity===identity&&previous.taskId===target?.taskId&&previous.scope===target?.scope&&previous.text===args.task.trim()
+      const reply=human&&same?pendingAuthorizationChoice(human.text):undefined
+      const explicit=human?explicitAuthorizationChoice(human.text,profile):undefined
+      const choice=reply??(target&&!consentMatches(human?.text,profile,target.companionName)?undefined:explicit)
+      if(choice==='cancel'){pending.delete(key);return JSON.stringify({granted:false,cancelled:true,profileId:profile.id,instruction:'用户已取消，不执行、不重复申请。'})}
+      if(!choice){
+        if(pending.size>=256&&!pending.has(key))throw new Error('待确认申请过多，请稍后重试')
+        // An internal notice cannot replace a real human's pending authorization.
+        if(human)pending.set(key,{identity,...(target?{taskId:target.taskId,scope:target.scope}:{}),text:args.task.trim(),turn:current.turn,actor:human.actor,expiresAt:Date.now()+600000})
+        return JSON.stringify({granted:false,code:'SSH_USER_CONSENT_REQUIRED',profileId:profile.id,
+          scope:`需要访问「${profile.name}」（${profile.username}@${profile.host}:${profile.port}），任务：${args.task.trim()}。${target?`执行伙伴：${target.companionName}；任务：${target.title}（${target.taskId}）。`:''}临时授权允许执行命令修改文件；挂载沿用本会话的命令、终端及文件权限。`,
+          choices:[{value:'1',label:'挂载到当前会话'},{value:'2',label:'临时授权本次任务'},{value:'0',label:'取消'}],
+          instruction:'请在普通聊天中完整展示 scope 和三个选项，等待原发起人回复 1、2 或 0；同意/可以按临时授权处理。不要调用提问弹窗。原发起人的下一条回复后用相同 target、task、taskId 重试，不能由模型选模式；确认有效期10分钟。'})
       }
-      if (turns.get(id) !== current || current.signal.aborted || exec.signal.aborted) throw new Error('任务已结束，授权未生效。')
-      const latest = store.profile(profile.id)
-      if (!latest || fingerprint(latest) !== identity) throw new Error('主机配置已改变，请重新确认授权。')
-      pending.delete(id)
-      if (target) tasks.grant(target, profile, id)
-      else current.grants.set(profile.id, identity)
-      return JSON.stringify({ granted: true, authorization: confirmation ? 'human-confirmed-request' : 'current-human-message', profileId: profile.id, name: profile.name, host: profile.host, ...(target ? { taskId: target.taskId, companion: target.companionName } : {}), expires: target ? 'one-task-execution-max-60-minutes' : 'current-agent-turn-end', tool: 'ssh_temporary_exec' })
+      if(turns.get(id)!==current||current.signal.aborted||exec.signal.aborted)throw new Error('任务已结束，授权未生效。')
+      if(!store.profile(profile.id)||fingerprint(store.profile(profile.id)!)!==identity)throw new Error('主机配置已改变，请重新确认授权。')
+      if(choice==='mount'){
+        await store.update(state=>{
+          if(current.signal.aborted||exec.signal.aborted)throw new Error('授权已取消')
+          const latest=state.profiles.find(p=>p.id===profile.id)
+          if(!latest||fingerprint(latest)!==identity)throw new Error('主机配置已改变，请重新确认')
+          const effective=store.sessionAccess(id),next={...effective,...withMountedProfiles(effective,[...new Set([...effective.profileIds,profile.id])]),mountMode:'independent' as const,commandAuthorizations:{...effective.commandAuthorizations,[profile.id]:identity},updatedAt:Date.now()}
+          const index=state.injections.findIndex(item=>item.sessionId===id)
+          if(index<0)state.injections.push(next);else state.injections[index]=next
+        })
+      }else if(!target){scopes.grant(id,current.turn,profile);current.grants.set(profile.id,identity)}
+      if(target)tasks.grant(target,profile,id)
+      pending.delete(key)
+      return JSON.stringify({granted:true,mode:choice,authorization:reply?'human-confirmed-request':'current-human-message',profileId:profile.id,name:profile.name,host:profile.host,...(target?{taskId:target.taskId,companion:target.companionName}:{}),expires:choice==='mount'?'until-session-unmount':target?'one-task-execution-max-60-minutes':'current-work-and-native-children-max-60-minutes',tool:'ssh_temporary_exec'})
     },
   })))
   disposers.push(register(defineTool({
     name: 'ssh_temporary_exec',
-    description: 'Execute a command using temporary SSH access verified from a human message, or a task-bound grant injected by the partner runtime. Does not change permanent mounts. Use cwd for the working directory. Expired grants must be authorized again; never assume another session shares access.',
+    description: 'Execute a command with verified chat authorization, a previously mounted host authorization, or an inherited task lease. Do not ask again while that scope is valid. Use cwd for the working directory. Expired grants must be authorized again; never assume another session shares access.',
     parameters: { profileId: { type: 'string', required: true }, command: { type: 'string', required: true }, cwd: { type: 'string' }, timeoutMs: { type: 'integer' } },
     output,
     isConcurrencySafe: () => false,
@@ -100,13 +156,14 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
     execute: async (args, exec) => {
       const current = exec.agent ? turns.get(exec.agent.session.id) : undefined
       const profile = typeof args.profileId === 'string' ? store.profile(args.profileId) : undefined
-      const taskSignal = exec.agent && profile ? tasks.signal(exec.agent.session.id, profile) : undefined
-      if (!current || current.signal.aborted || exec.signal.aborted || !profile || (current.grants.get(profile.id) !== fingerprint(profile) && !taskSignal)) throw new Error('没有有效的本轮或本任务临时授权，请先通过 ssh_request_temporary_access 核验用户授意。')
+      const taskSignal = exec.agent && profile && current ? tasks.signal(exec.agent.session.id, profile) ?? scopes.signal(exec.agent.session.id,current.turn,profile) : undefined
+      const mounted=exec.agent&&profile&&commandAuthorized(access(exec.agent.session.id),profile)
+      if (!current || current.signal.aborted || exec.signal.aborted || !profile || (current.grants.get(profile.id) !== fingerprint(profile) && !taskSignal && !mounted)) throw new Error('没有有效的本轮或本任务临时授权，请先通过 ssh_request_temporary_access 核验用户授意。')
       if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 100000) throw new Error('无效命令。')
       const settings = store.settings(), timeout = args.timeoutMs ?? settings.defaultCommandTimeoutMs
       if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1000 || timeout > 300000) throw new Error('timeoutMs 必须为 1000–300000。')
-      return JSON.stringify(await executeSshCommand(connector, profile.id, args.command, timeout, settings.maxOutputChars, AbortSignal.any([exec.signal, current.signal, ...(taskSignal ? [taskSignal] : [])]), normalizeRemoteDirectory(args.cwd ?? '~')))
+      return JSON.stringify(await executeSshCommand(connector, profile.id, args.command, timeout, settings.maxOutputChars, AbortSignal.any([exec.signal, current.signal, ...(taskSignal ? [taskSignal] : [])]), normalizeRemoteDirectory(args.cwd ?? '~'),profile.rawCommand===true))
     },
   })))
-  return () => { turns.clear(); pending.clear(); tasks.clear(); for (const dispose of disposers.reverse()) dispose() }
+  return () => { turns.clear(); pending.clear(); tasks.clear();scopes.clear(); for (const dispose of disposers.reverse()) dispose() }
 }

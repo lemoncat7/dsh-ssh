@@ -32,7 +32,7 @@ export function profileCreationTools(store:SshStore,credentials:SshCredentialVau
         username:{type:'string',required:true},authType:{type:'string',required:true,enum:['password','private-key','agent']},
         hostFingerprint:{type:'string',description:'Only an independently verified fingerprint supplied by the user; omit to keep first-connection verification.'},
         proxy:{type:'object',additionalProperties:false,properties:{type:{type:'string',required:true,enum:['none','saved','http','socks5','jump']},host:{type:'string'},port:{type:'integer'},username:{type:'string'},proxyId:{type:'string'},profileIds:{type:'array',items:{type:'string'}}}},
-        keepAliveIntervalMs:{type:'integer'},terminalType:{type:'string'},useDefaultConnectTimeout:{type:'boolean'},
+        keepAliveIntervalMs:{type:'integer'},terminalType:{type:'string'},useDefaultConnectTimeout:{type:'boolean'},rawCommand:{type:'boolean',description:'Send one-shot commands verbatim for restricted ForceCommand hosts; ignores the selected working directory.'},
       }},
       secrets:{type:'object',additionalProperties:false,properties:secrets},
     },output,isConcurrencySafe:()=>false,

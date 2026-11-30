@@ -931,6 +931,7 @@ function parseProfile(value: unknown): SshProfile {
     ...(draft.hostFingerprint === undefined ? {} : { hostFingerprint: draft.hostFingerprint }), proxy: draft.proxy ?? { type: 'none' },
     keepAliveIntervalMs: draft.keepAliveIntervalMs ?? 15_000, connectTimeoutMs: draft.connectTimeoutMs ?? 15_000,
     ...(draft.useDefaultConnectTimeout === undefined ? {} : { useDefaultConnectTimeout: draft.useDefaultConnectTimeout }),
+    ...(draft.rawCommand === undefined ? {} : { rawCommand: draft.rawCommand }),
     terminalType: draft.terminalType ?? 'xterm-256color', tags: draft.tags ?? [], createdAt: timestamp(input.createdAt, 'createdAt'), updatedAt: timestamp(input.updatedAt, 'updatedAt'),
   }
 }

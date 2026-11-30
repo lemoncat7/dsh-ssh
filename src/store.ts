@@ -239,6 +239,7 @@ function validateReferences(state: SshState): void {
   for (const injection of state.injections) {
     injection.profileIds = [...new Set(injection.profileIds.filter(id => ids.has(id)))]
     injection.mountedProjectIds = Object.fromEntries(injection.profileIds.map(profileId => [profileId, mountedProjects(injection, profileId).filter(projectId => projects.get(projectId)?.profileId === profileId)]))
+    if(injection.commandAuthorizations)injection.commandAuthorizations=Object.fromEntries(Object.entries(injection.commandAuthorizations).filter(([id,value])=>injection.profileIds.includes(id)&&typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)))
     injection.workingDirectories = Object.fromEntries(Object.entries(injection.workingDirectories).filter(([profileId]) => injection.profileIds.includes(profileId)))
     injection.workingProjectIds = Object.fromEntries(Object.entries(injection.workingProjectIds ?? {}).filter(([profileId, projectId]) => {
       const project = projects.get(projectId)
