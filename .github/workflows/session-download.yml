@@ -8,6 +8,7 @@ on:
       - src/sftp-download-reader.ts
       - test/session-file-download.test.mjs
       - test/session-download-parallel.test.mjs
+      - test/session-download-wire.integration.mjs
       - package.json
       - package-lock.json
       - tsconfig.json
@@ -20,6 +21,7 @@ on:
       - src/sftp-download-reader.ts
       - test/session-file-download.test.mjs
       - test/session-download-parallel.test.mjs
+      - test/session-download-wire.integration.mjs
       - package.json
       - package-lock.json
       - tsconfig.json
@@ -52,3 +54,4 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node --test test/session-file-download.test.mjs test/session-download-parallel.test.mjs test/sftp-download-reader.test.mjs
+      - run: node test/session-download-wire.integration.mjs
