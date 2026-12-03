@@ -44,13 +44,13 @@ try{
   `},outfile:path.join(temp,'fixture.js'),bundle:true,platform:'browser',jsx:'automatic',loader:{'.css':'text','.module.css':'local-css'},define:{'process.env.NODE_ENV':'"production"'},alias:{react:path.join(repo,'node_modules/react'),'react-dom':path.join(repo,'node_modules/react-dom')},plugins:[{name:'host-only-fixtures',setup(b){
     b.onResolve({filter:/^@deepseek-ai\/dsh-client-ui-primitives$/},()=>({path:'icons',namespace:'fixture'}))
     b.onResolve({filter:/^\.\/sftp-client\.js$/},()=>({path:'directories',namespace:'fixture'}))
-    b.onLoad({filter:/.*/,namespace:'fixture'},({path:kind})=>({contents:kind==='icons'?`const Icon=({size=16,className})=><svg width={size} height={size} className={className} aria-hidden="true"/>;export const ${[...icons].map(name=>name+'=Icon').join(',')};`:'export const ActivitySftpBrowser=()=>null,LocalWorkspaceBrowser=()=>null;',loader:'tsx',resolveDir:repo}))
+      b.onLoad({filter:/.*/,namespace:'fixture'},({path:kind})=>({contents:kind==='icons'?`const Icon=({size=16,className})=><svg width={size} height={size} className={className} aria-hidden="true"/>;export const ${[...icons].map(name=>name+'=Icon').join(',')};`:'export const ActivitySftpBrowser=()=>null,ActivityFtpBrowser=()=>null,LocalWorkspaceBrowser=()=>null;',loader:'tsx',resolveDir:repo}))
   }}]})
   server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost'),sid=url.searchParams.get('sessionId')??'a'
     const json=value=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(value))}
     if(url.pathname==='/fixture.js'){res.setHeader('content-type','text/javascript');res.end(await fs.readFile(path.join(temp,'fixture.js')));return}
-    if(url.pathname.endsWith('/activity')){json({injection:{sessionId:sid,permission:'terminal'},profiles:[],terminals:closed.has(sid)?[]:[{terminalId:'terminal-'+sid,profileId:'profile',name:'Terminal '+sid,cwd:'/',createdAt:1,status:{kind:'running'}}]});return}
+    if(url.pathname.endsWith('/activity')){json({injection:{sessionId:sid,permission:'terminal'},profiles:[{id:'profile',name:'Host',cwd:'/'}],terminals:closed.has(sid)?[]:[{terminalId:'terminal-'+sid,profileId:'profile',name:'Terminal '+sid,cwd:'/',createdAt:1,status:{kind:'running'}}]});return}
     if(url.pathname.endsWith('/stream')){
       const value=history.get(sid),cursor=Number(url.searchParams.get('cursor')??0),base=bases.get(sid)??0,data=value.slice(Math.max(0,cursor-base))
       reads.push({sid,cursor,bytes:data.length});res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','x-accel-buffering':'no'})

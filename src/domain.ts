@@ -162,6 +162,8 @@ export interface RemoteProject {
 }
 
 export interface SshSettings {
+  sftpUploadConcurrency?: number
+  sftpDownloadConcurrency?: number
   defaultConnectTimeoutMs?: number
   reuseTerminalConnections?: boolean
   defaultSessionPermission?: 'exec' | 'terminal'

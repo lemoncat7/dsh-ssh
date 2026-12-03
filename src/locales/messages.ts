@@ -1,6 +1,12 @@
 /** UI-only catalog. Selected English translations adapted from knownasmobin/dsh-ssh PR #2 (MIT).
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
+  "mermaid-preview.loading": { "zh": "正在绘制图表…", "en": "Rendering diagram…" },
+  "mermaid-preview.diagram": { "zh": "Mermaid 图表", "en": "Mermaid diagram" },
+  "mermaid-preview.failed": { "zh": "图表暂时无法渲染，可查看或修改源码。", "en": "Could not render this diagram. View or edit its source." },
+  "mermaid-preview.showSource": { "zh": "查看源码", "en": "Show source" },
+  "mermaid-preview.hideSource": { "zh": "隐藏源码", "en": "Hide source" },
+  "mermaid-preview.source": { "zh": "Mermaid 源码", "en": "Mermaid source" },
   "profile-editor.rawCommand": { "zh": "原样执行命令", "en": "Send commands verbatim" },
   "profile-editor.rawCommandHint": { "zh": "用于限制命令格式的主机；单次命令不添加目录切换，忽略已选工作目录。", "en": "For restricted command gateways; one-shot commands omit directory changes and ignore the selected working directory." },
   "group-mount.mount": { "zh": "整组挂载", "en": "Mount group" },
@@ -232,7 +238,7 @@ export const messages = {
   "browser-transfer.concurrency": { "zh": "SFTP 上传并发", "en": "SFTP upload concurrency" },
   "browser-transfer.downloadConcurrency": { "zh": "SFTP 下载并发", "en": "SFTP download concurrency" },
   "file-transfer-workspace.sftpConcurrency": { "zh": "SFTP 传输并发", "en": "SFTP transfer concurrency" },
-  "file-transfer-workspace.sftpConcurrencyHint": { "zh": "影响本浏览器发起的 SFTP 上传和单文件下载。", "en": "Applies to SFTP uploads and individual file downloads started in this browser." },
+  "file-transfer-workspace.sftpConcurrencyHint": { "zh": "影响页面及 AI 发起的 SFTP 上传和单文件下载，设置在服务端保存。", "en": "Applies to SFTP uploads and individual file downloads from the UI and AI. Saved on the server." },
   "browser-transfer.waiting": { "zh": "已发送，等待远端保存完成…", "en": "Sent; waiting for remote save…" },
   "browser-transfer.unavailable": { "zh": "已交给浏览器下载，进度和取消请查看浏览器下载列表；关闭此记录不会停止下载", "en": "Handled by the browser; check its download list for progress or cancellation. Dismissing this record does not stop the download." },
   "browser-transfer.savingLocal": { "zh": "正在完成本地保存…", "en": "Finalizing local save…" },
@@ -270,20 +276,20 @@ export const messages = {
   "client.deviceCodeExpiry": { "zh": "代码将在 {0} 失效", "en": "Code expires at {0}" },
   "file-entry-delete-dialog.deleteFromLocation": { "zh": "将直接从{0}删除所选内容。", "en": "The selected items will be deleted directly from {0}. " },
   "activity-panel.sshActivity": {
-    "zh": "SSH 活动",
-    "en": "SSH Activity"
+    "zh": "远程活动",
+    "en": "Remote Activity"
   },
   "activity-panel.currentSession": {
     "zh": "当前会话 ·",
     "en": "Current session ·"
   },
   "activity-panel.closeSshActivity": {
-    "zh": "关闭 SSH 活动",
-    "en": "Close SSH Activity"
+    "zh": "关闭远程活动",
+    "en": "Close Remote Activity"
   },
   "activity-panel.sshActivityView": {
-    "zh": "SSH 活动视图",
-    "en": "SSH activity view"
+    "zh": "远程活动视图",
+    "en": "Remote activity view"
   },
   "activity-panel.sessionDirectory": {
     "zh": "会话目录",
@@ -298,8 +304,8 @@ export const messages = {
     "en": "Terminal"
   },
   "activity-panel.readingSshSessions": {
-    "zh": "正在读取 SSH 会话…",
-    "en": "Reading SSH sessions…"
+    "zh": "正在读取远程连接…",
+    "en": "Reading remote connections…"
   },
   "activity-panel.noRemoteToBrowse": {
     "zh": "没有可浏览的远端",
@@ -410,8 +416,8 @@ export const messages = {
     "en": "Another"
   },
   "client.availableHosts": {
-    "zh": "台可用远端",
-    "en": "available hosts"
+    "zh": "个可用连接",
+    "en": "available connections"
   },
   "client.backToSession": {
     "zh": "返回会话",

@@ -53,7 +53,8 @@
     "docs/releases/1.16.22.md",
     "docs/releases/1.16.23.md",
     "docs/host-compatibility-policy.md",
-    "docs/releases/1.16.24.md"
+    "docs/releases/1.16.24.md",
+    "lib/**/*.gz"
   ],
   "dsh": {
     "bundle": {
@@ -94,8 +95,11 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.19.0",
     "@gsap/react": "^2.1.2",
+    "@tiptap/extension-code-block": "^3.32.0",
     "basic-ftp": "6.2.1",
+    "dompurify": "^3.5.1",
     "gsap": "^3.15.0",
+    "mermaid": "^12.4.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "ssh2": "^1.16.0",

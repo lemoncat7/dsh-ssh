@@ -1,4 +1,4 @@
-import { readDownloadConcurrency, readUploadConcurrency, saveDownloadConcurrency, saveUploadConcurrency, transferConcurrencyChoices } from './transfer-concurrency.js'
+import { readDownloadConcurrency, readUploadConcurrency, transferConcurrencyChoices } from './transfer-concurrency.js'
 import { useSshLocale } from './use-ssh-locale.js'
 import { trackDownloadClick } from './browser-transfers.js'
 import { BrowserTransferTask, TransferTaskList, isBrowserTransferActive, useBrowserTransferTasks } from './transfer-task-list.js'
@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { IconChevronLeftOutlineRegular as IconChevronLeftOutline14, IconCloseOutlineRegular as IconCloseOutline16, IconDataOutlineRegular as IconDataOutline16, IconPlusOutlineRegular as IconPlusOutline16, IconTrashOutlineRegular as IconTrashOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   uploadFileEndpointFile,
+  initializeTransferPreferences, saveTransferPreferences, type TransferPreferences,
   inspectFileEndpointEntry, cancelFileTransfer, deleteFileEndpointEntries, dismissFileTransferJob, fileEndpointDownloadUrl, loadFileEndpointDirectory, loadFileEndpoints, loadTransferJobs, startFileTransfer,
   type FileEndpointView, type FtpProfileView, type ProxyEntryView, type SftpDirectoryView, type SftpEntryView, type TransferJobView, type VaultEntryView,
 } from './client-api.js'
@@ -34,6 +35,7 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
   useSshLocale()
   const [uploadConcurrency, setUploadConcurrency] = useState(readUploadConcurrency)
   const [downloadConcurrency, setDownloadConcurrency] = useState(readDownloadConcurrency)
+  const [preferencesPending, setPreferencesPending] = useState(true)
   const stageGlow = useBorderGlowSurface<HTMLElement>()
   const [endpoints, setEndpoints] = useState<FileEndpointView[]>([])
   const [jobs, setJobs] = useState<TransferJobView[]>([])
@@ -46,6 +48,21 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
   const [conflictJob, setConflictJob] = useState<TransferJobView>()
   const [dragSource, setDragSource] = useState<TransferDragSource>()
   const [error, setError] = useState<string>()
+  useEffect(() => {
+    let stopped = false
+    void initializeTransferPreferences().then(value => {
+      if (!stopped) { setUploadConcurrency(value.uploadConcurrency); setDownloadConcurrency(value.downloadConcurrency) }
+    }).catch(reason => { if (!stopped) setError(errorMessage(reason)) }).finally(() => { if (!stopped) setPreferencesPending(false) })
+    return () => { stopped = true }
+  }, [])
+  const updatePreferences = async (patch: Partial<TransferPreferences>): Promise<void> => {
+    setPreferencesPending(true)
+    try {
+      const value = await saveTransferPreferences(patch)
+      setUploadConcurrency(value.uploadConcurrency); setDownloadConcurrency(value.downloadConcurrency); setError(undefined)
+    } catch (reason) { setError(errorMessage(reason)) }
+    finally { setPreferencesPending(false) }
+  }
   const [directoryRevisions, setDirectoryRevisions] = useState<Record<string, number>>({})
   const previousJobStatesRef = useRef(new Map<string, TransferJobView['state']>())
   const autoConflictJobIdsRef = useRef(new Set<string>())
@@ -177,8 +194,9 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
     {connectionsOpen && <FtpConnectionsDialog profiles={ftpProfiles} vaultEntries={vaultEntries} proxyEntries={proxyEntries} onClose={() => setConnectionsOpen(false)} onChanged={() => { onProfilesChanged(); void refreshEndpoints() }} />}
     {accessOpen && <FileAccessDialog endpoints={endpoints} access={access} onClose={() => setAccessOpen(false)}
       uploadConcurrency={uploadConcurrency} downloadConcurrency={downloadConcurrency}
-      onUploadConcurrency={value => { saveUploadConcurrency(value); setUploadConcurrency(value) }}
-      onDownloadConcurrency={value => { saveDownloadConcurrency(value); setDownloadConcurrency(value) }} />}
+      preferencesPending={preferencesPending}
+      onUploadConcurrency={value => { void updatePreferences({ uploadConcurrency: value }) }}
+      onDownloadConcurrency={value => { void updatePreferences({ downloadConcurrency: value }) }} />}
     {conflictJob && <ConflictDialog job={conflictJob} onClose={() => setConflictJob(undefined)} onRetry={retryConflict} />}
   </div>
 }
@@ -372,12 +390,13 @@ function ConflictDialog({ job, onClose, onRetry }: { job: TransferJobView; onClo
   return <Dialog variant="confirmation" className="dsh-ssh-transfer-conflict-dialog" title={t("file-transfer-workspace.aFileWithTheSameNameExistsAtThe")} subtitle={t("file-transfer-workspace.chooseHowToHandleThisBatchOfTransfers")} onClose={onClose}><div className="dsh-ssh-transfer-conflict-copy"><strong>{remoteLabel(job.request.sourcePaths)}</strong><span>{job.request.destinationDirectory}</span></div><div className="dsh-ssh-conflict-options">{([['rename', t("file-transfer-workspace.autoRename"), t("file-transfer-workspace.keepBothFilesAppendANumberToTheName")], ['skip', t("file-transfer-workspace.skipFilesWithTheSameName"), t("file-transfer-workspace.continueTransferringTheRemainingItems")], ['overwrite', t("file-transfer-workspace.overwriteTheTargetFiles"), t("file-transfer-workspace.replaceTheDestinationContentWithTheSourceContent")]] as const).map(option => <button type="button" data-ssh-interactive="choice" aria-pressed={policy === option[0]} key={option[0]} className={policy === option[0] ? 'is-active' : ''} onClick={() => setPolicy(option[0])}><i aria-hidden="true" /><span><strong>{option[1]}</strong><small>{option[2]}</small></span></button>)}</div><div className="dsh-ssh-dialog-actions"><button type="button" className="dsh-ssh-secondary-button" data-ssh-dialog-close onClick={onClose}>{t("client.cancel")}</button><button type="button" className="dsh-ssh-primary-button" disabled={saving} onClick={() => { setSaving(true); void onRetry(policy).finally(() => setSaving(false)) }}>{saving ? t("file-transfer-workspace.reQueuing") : t("file-transfer-workspace.continueTransfer")}</button></div></Dialog>
 }
 
-function FileAccessDialog({ endpoints: allEndpoints, access, onClose, uploadConcurrency, downloadConcurrency, onUploadConcurrency, onDownloadConcurrency }: {
+function FileAccessDialog({ endpoints: allEndpoints, access, onClose, uploadConcurrency, downloadConcurrency, preferencesPending, onUploadConcurrency, onDownloadConcurrency }: {
   endpoints: FileEndpointView[]
   access: SessionAccessState
   onClose(): void
   uploadConcurrency: number
   downloadConcurrency: number
+  preferencesPending: boolean
   onUploadConcurrency(value: number): void
   onDownloadConcurrency(value: number): void
 }): JSX.Element {
@@ -405,8 +424,8 @@ function FileAccessDialog({ endpoints: allEndpoints, access, onClose, uploadConc
           <small>{t('file-transfer-workspace.sftpConcurrencyHint')}</small>
         </span></header>
         <div className="dsh-ssh-file-access-options">
-          <TransferConcurrencyPicker label={t('browser-transfer.concurrency')} value={uploadConcurrency} onChange={onUploadConcurrency} />
-          <TransferConcurrencyPicker label={t('browser-transfer.downloadConcurrency')} value={downloadConcurrency} onChange={onDownloadConcurrency} />
+          <TransferConcurrencyPicker label={t('browser-transfer.concurrency')} value={uploadConcurrency} disabled={preferencesPending} onChange={onUploadConcurrency} />
+          <TransferConcurrencyPicker label={t('browser-transfer.downloadConcurrency')} value={downloadConcurrency} disabled={preferencesPending} onChange={onDownloadConcurrency} />
         </div>
       </section>
     </div>
@@ -414,10 +433,10 @@ function FileAccessDialog({ endpoints: allEndpoints, access, onClose, uploadConc
   </Dialog>
 }
 
-function TransferConcurrencyPicker({ label, value, onChange }: { label: string; value: number; onChange(value: number): void }): JSX.Element {
+function TransferConcurrencyPicker({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange(value: number): void }): JSX.Element {
   return <label className="dsh-ssh-file-access-policy-row">
     <span><strong>{label}</strong></span>
-    <select className="dsh-ssh-transfer-concurrency-select" value={value} onChange={event => onChange(Number(event.target.value))}>
+    <select className="dsh-ssh-transfer-concurrency-select" value={value} disabled={disabled} onChange={event => onChange(Number(event.target.value))}>
       {transferConcurrencyChoices.map(count => <option value={count} key={count}>{count}</option>)}
     </select>
   </label>

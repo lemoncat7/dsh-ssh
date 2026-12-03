@@ -16,6 +16,7 @@ import {
   updateActivityDirectory, uploadProfileSftpFile,
   saveLocalWorkspaceMarkdown, saveActivityMarkdown, saveProfileMarkdown, type MarkdownSaveInput,
   loadLocalWorkspacePathEntry, loadProfileSftpPathEntry, loadSftpPathEntry,
+  activityFileUrl, loadActivityFileDirectory, loadActivityFileEntry, loadActivityFilePreview, uploadActivityFtpFile,
   type ActivityProfileView, type ProfileView, type SftpDirectoryView, type SftpEntryView, type SftpFilePreviewView,
 } from './client-api.js'
 import { REMOTE_FILES_DRAG_TYPE, isNavigableRemoteEntry, parseRemoteFilesDragPayload, remoteDropOperation, type RemoteFilesDragPayload } from './file-transfer-intent.js'
@@ -31,10 +32,13 @@ import { HtmlFilePreview } from './html-file-preview.js'
 import { MarkdownPreviewEditor, supportsMarkdownEditing } from './markdown-preview-editor.js'
 import { useMarkdownDraft, type SaveMarkdown } from './use-markdown-draft.js'
 import { Dialog } from './ui-components.js'
+import { MarkdownCodeFence } from './mermaid-preview.js'
 
 
 
 interface SftpExplorerProps {
+  downloadAllowed?: boolean
+  allowOverwrite?: boolean
   persistenceKey?: string
   nativeSessionId?: string
   initialPath: string
@@ -105,6 +109,19 @@ export function ActivitySftpBrowser({ sessionId, profile, profiles, onProfile, o
   return <SftpExplorer key={`${sessionId}:${profile.id}`} persistenceKey={explorerStateKey(sessionId, profile.id)} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} operations={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
 }
 
+export function ActivityFtpBrowser({ sessionId, profile, profiles, onProfile, canTransfer }: { sessionId: string; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; canTransfer: boolean }): JSX.Element {
+  useSshLocale()
+  const endpointId = profile.endpointId ?? profile.id
+  const paneId = safePaneId(`activity-ftp-${sessionId}-${profile.id}`)
+  const loadDirectory = useCallback((path: string) => loadActivityFileDirectory(sessionId, endpointId, paneId, path), [sessionId, endpointId, paneId])
+  const loadPathEntry = useCallback((path: string, signal?: AbortSignal) => loadActivityFileEntry(sessionId, endpointId, paneId, path, signal), [sessionId, endpointId, paneId])
+  const loadPreview = useCallback((path: string, signal?: AbortSignal) => loadActivityFilePreview(sessionId, endpointId, paneId, path, signal), [sessionId, endpointId, paneId])
+  const fileUrl = useCallback((path: string, inline = false) => activityFileUrl(sessionId, endpointId, paneId, path, inline), [sessionId, endpointId, paneId])
+  const uploadFile = useCallback((directory: string, file: File) => uploadActivityFtpFile(sessionId, endpointId, directory, file), [sessionId, endpointId])
+  const header = <div className="dsh-ssh-sftp-hostbar"><span className="dsh-ssh-host-monogram">{profile.name.slice(0, 1).toUpperCase()}</span><label><span className="sr-only">{t('sftp-client.selectRemoteHost')}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}{item.kind === 'ftp' ? ` · ${item.protocol === 'ftp' ? 'FTP' : 'FTPS'}` : ''}</option>)}</select><small>{profile.protocol === 'ftp' ? 'FTP' : 'FTPS'} · {profile.username}@{profile.host}:{profile.port}</small></label></div>
+  return <SftpExplorer key={`${sessionId}:${endpointId}`} persistenceKey={explorerStateKey(sessionId, endpointId)} initialPath={profile.cwd} header={header} loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile } : {}} />
+}
+
 export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, embedded = false, terminalPath, paneKey, initialFollow = true }: { paneKey?: string; initialFollow?: boolean; profile: ProfileView; initialPath?: string; onEdit?(): void; onDelete?(): void; embedded?: boolean; terminalPath?: string | undefined }): JSX.Element {
   useSshLocale()
   const [following, setFollowing] = useState(initialFollow)
@@ -123,7 +140,7 @@ export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, 
   </div>
 }
 
-function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion }: SftpExplorerProps): JSX.Element {
+function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
   useSshLocale()
   const [expanded, setExpanded] = useState(false)
   const navigationId = useRef(0)
@@ -209,7 +226,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
           setUploading(undefined)
           await browse(targetDirectory, false)
           return
-        } else if (!overwrite && reason instanceof ApiError && reason.status === 409) {
+        } else if (allowOverwrite && !overwrite && reason instanceof ApiError && reason.status === 409) {
           setPendingOverwrite({ file, remaining: files.slice(index + 1), directory: targetDirectory })
         } else {
           setError(errorMessage(reason))
@@ -275,7 +292,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
     <LocalTransferTasks />
     {header}
     {mountedDirectories && mountedDirectories.length > 0 && <nav className="dsh-ssh-mounted-directories" aria-label={t("sftp-client.mountedDirectories")}>{mountedDirectories.map(project => <button key={project.id} type="button" data-ssh-interactive="choice" className={directory?.path === project.path ? 'is-active' : ''} title={project.path} disabled={loading} onClick={() => { void browse(project.path, true) }}><IconFolderClose16 size={14} /><span>{project.name}</span></button>)}</nav>}
-    {openedFile ? <SftpFilePreview key={openedFile.path} entry={openedFile} loadPreview={loadPreview} saveMarkdown={saveMarkdown} loadPathEntry={loadPathEntry} fileUrl={fileUrl} onBack={() => setOpenedFile(undefined)} inDirectoryModal={expanded} /> : <>
+    {openedFile ? <SftpFilePreview key={openedFile.path} entry={openedFile} loadPreview={loadPreview} saveMarkdown={saveMarkdown} loadPathEntry={loadPathEntry} fileUrl={fileUrl} onBack={() => setOpenedFile(undefined)} inDirectoryModal={expanded} downloadAllowed={downloadAllowed} /> : <>
       <form className={`dsh-ssh-sftp-pathbar${uploadFile === undefined ? '' : ' has-upload'}${nativeSessionId === undefined ? '' : ' has-native-open'}${followControl ? ' has-follow' : ''}`} aria-busy={loading} onSubmit={event => { void submit(event) }}>
         <button type="button" aria-label={t("sftp-client.goToParentDirectory")} title={t("sftp-client.goToParentDirectory")} disabled={directory?.parent == null || loading} onClick={() => { if (directory?.parent) void browse(directory.parent, true) }}><IconChevronLeftOutline14 size={14} /></button>
         <input aria-label={t("sftp-client.directoryOrFilePath")} title={t("sftp-client.enterADirectoryToBrowseOrAFileTo")} placeholder={t("sftp-client.directoryOrFilePathPressEnterToOpen")} value={path} readOnly={loading} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} spellCheck={false} onChange={event => { setPath(event.target.value); setError(undefined) }} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault() }} />
@@ -311,7 +328,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
               <small>{directoryEntry ? '-' : formatBytes(entry.size)}</small>
               <small>{formatFileTime(entry.modifiedAt)}</small>
               <div className="dsh-ssh-sftp-row-actions">
-                {entry.kind === 'file' && <a className="dsh-ssh-sftp-row-download dsh-ssh-context-action" draggable={false} href={fileUrl(entry.path)} download={entry.name} aria-label={t('sftp-client.downloadEntry', [entry.name])} title={t('sftp-client.downloadEntry', [entry.name])} onClick={trackDownloadClick}><IconDownloadOutline16 size={14} /></a>}
+                {downloadAllowed && entry.kind === 'file' && <a className="dsh-ssh-sftp-row-download dsh-ssh-context-action" draggable={false} href={fileUrl(entry.path)} download={entry.name} aria-label={t('sftp-client.downloadEntry', [entry.name])} title={t('sftp-client.downloadEntry', [entry.name])} onClick={trackDownloadClick}><IconDownloadOutline16 size={14} /></a>}
                 {deletion !== undefined && <button type="button" className="dsh-ssh-sftp-row-delete dsh-ssh-context-action" draggable={false} aria-label={t("client.delete2", [entry.name])} title={t("client.delete2", [entry.name])} onClick={event => { event.stopPropagation(); setDeleteTarget(entry) }}><IconTrashOutline16 size={14} /></button>}
               </div>
             </div>})}
@@ -323,7 +340,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   return <>{!expanded && content}<Modal backdropBlur={false} open={expanded} onClose={() => setExpanded(false)} title={t("sftp-client.browseDirectory")} headless className="dsh-ssh-preview-modal"><section className="dsh-ssh-preview-modal-shell"><header><span><strong>{t("sftp-client.browseDirectory")}</strong><small title={directory?.path}>{directory?.path}</small></span><span className="dsh-ssh-file-preview-actions"><button type="button" aria-label={t("sftp-client.closeDirectoryDialog2")} onClick={() => setExpanded(false)}><IconCloseOutline16 size={16} /></button></span></header><div className="dsh-ssh-directory-modal-body">{expanded && content}</div></section></Modal></>
 }
 
-export function SftpFilePreview({ entry, loadPreview, saveMarkdown, loadPathEntry, fileUrl, onBack, inDirectoryModal = false }: { entry: SftpEntryView; saveMarkdown?: SaveMarkdown | undefined; loadPreview(path: string, signal?: AbortSignal): Promise<SftpFilePreviewView>; loadPathEntry(path: string, signal?: AbortSignal): Promise<SftpEntryView>; fileUrl(path: string, inline?: boolean): string; onBack(): void; inDirectoryModal?: boolean }): JSX.Element {
+export function SftpFilePreview({ entry, loadPreview, saveMarkdown, loadPathEntry, fileUrl, onBack, inDirectoryModal = false, downloadAllowed = true }: { entry: SftpEntryView; saveMarkdown?: SaveMarkdown | undefined; loadPreview(path: string, signal?: AbortSignal): Promise<SftpFilePreviewView>; loadPathEntry(path: string, signal?: AbortSignal): Promise<SftpEntryView>; fileUrl(path: string, inline?: boolean): string; onBack(): void; inDirectoryModal?: boolean; downloadAllowed?: boolean }): JSX.Element {
   const sshLocale = useSshLocale()
   const [expanded, setExpanded] = useState(false)
   const [confirmAction, setConfirmAction] = useState<'leave' | 'discard'>()
@@ -348,26 +365,26 @@ export function SftpFilePreview({ entry, loadPreview, saveMarkdown, loadPathEntr
   const controls = <>{saveControls}<PreviewRefreshControl busy={busy || draft.saving} blocked={draft.dirty} automatic={locked} available={Boolean(preview && preview.kind !== 'pdf' && !draft.dirty && !draft.saving)} onRefresh={() => void refresh()} onToggle={() => setLocked(value => !value)} /></>
   const downloadUrl = fileUrl(entry.path)
   return <><section className="dsh-ssh-file-preview" style={expanded ? { visibility: 'hidden' } : undefined}>
-    <header><button type="button" className="dsh-ssh-icon-button" aria-label={t("sftp-client.backToDirectory")} title={t("sftp-client.backToDirectory")} disabled={draft.saving} onClick={() => draft.dirty ? setConfirmAction('leave') : onBack()}><IconChevronLeftOutline14 size={14} /></button><span className="dsh-ssh-file-preview-title"><strong title={entry.name}>{entry.name}</strong><small>{formatBytes(preview?.size ?? entry.size)}</small></span><span className="dsh-ssh-file-preview-actions">{controls}<a onClick={trackDownloadClick} href={downloadUrl} aria-label={t("sftp-client.downloadFile")} title={t("sftp-client.downloadFile")}><IconDownloadOutline16 size={16} /></a>{!inDirectoryModal && <button type="button" aria-label={t("sftp-client.zoomPreview")} title={t("sftp-client.zoomPreview")} onClick={() => setExpanded(true)}><IconFullscreenOutline16 size={16} /></button>}</span></header>{readOnlyNote}{(editableMarkdown || draft.dirty) && <p className="dsh-ssh-preview-edit-status" role="status">{draft.message || (draft.dirty ? t("sftp-client.unsavedDraftKeptInThisBrowserTab") : locked ? t("sftp-client.autoRefreshReadOnly") : t("sftp-client.editDirectlyCtrlCmdSToSave"))}{draftActions}</p>}{error && preview && <p className="dsh-ssh-preview-refresh-error" role="status">{t("sftp-client.refreshFailedPreviousContentKept")}{error}</p>}
-    <div ref={inlineBody} className="dsh-ssh-file-preview-body dsh-ssh-scroll-surface"><SftpPreviewContent markdownEditor={markdownEditor} entry={entry} preview={preview} error={preview ? undefined : error} fileUrl={previewUrl} downloadUrl={downloadUrl} /></div>
-  </section><Modal backdropBlur={false} open={expanded} onClose={() => setExpanded(false)} title={t("sftp-client.preview", [entry.name])} headless className="dsh-ssh-preview-modal"><section className="dsh-ssh-preview-modal-shell"><header><span><strong title={entry.name}>{entry.name}</strong><small>{formatBytes(preview?.size ?? entry.size)}</small></span><span className="dsh-ssh-file-preview-actions">{controls}<a onClick={trackDownloadClick} href={downloadUrl} aria-label={t("sftp-client.downloadFile")} title={t("sftp-client.downloadFile")}><IconDownloadOutline16 size={16} /></a><button type="button" aria-label={t("sftp-client.closePreview")} title={t("sftp-client.closePreview")} onClick={() => setExpanded(false)}><IconCloseOutline16 size={16} /></button></span></header>{readOnlyNote}{(editableMarkdown || draft.dirty) && <p className="dsh-ssh-preview-edit-status" role="status">{draft.message || (draft.dirty ? t("sftp-client.unsavedDraftKeptInThisBrowserTab") : locked ? t("sftp-client.autoRefreshReadOnly") : t("sftp-client.editDirectlyCtrlCmdSToSave"))}{draftActions}</p>}{error && preview && <p className="dsh-ssh-preview-refresh-error" role="status">{t("sftp-client.refreshFailedPreviousContentKept")}{error}</p>}<LocalTransferTasks /><div ref={modalBody} className="dsh-ssh-file-preview-body is-modal dsh-ssh-scroll-surface"><SftpPreviewContent markdownEditor={markdownEditor} entry={entry} preview={preview} error={preview ? undefined : error} fileUrl={previewUrl} downloadUrl={downloadUrl} /></div></section></Modal>{confirmDialog}</>
+    <header><button type="button" className="dsh-ssh-icon-button" aria-label={t("sftp-client.backToDirectory")} title={t("sftp-client.backToDirectory")} disabled={draft.saving} onClick={() => draft.dirty ? setConfirmAction('leave') : onBack()}><IconChevronLeftOutline14 size={14} /></button><span className="dsh-ssh-file-preview-title"><strong title={entry.name}>{entry.name}</strong><small>{formatBytes(preview?.size ?? entry.size)}</small></span><span className="dsh-ssh-file-preview-actions">{controls}{downloadAllowed && <a onClick={trackDownloadClick} href={downloadUrl} aria-label={t("sftp-client.downloadFile")} title={t("sftp-client.downloadFile")}><IconDownloadOutline16 size={16} /></a>}{!inDirectoryModal && <button type="button" aria-label={t("sftp-client.zoomPreview")} title={t("sftp-client.zoomPreview")} onClick={() => setExpanded(true)}><IconFullscreenOutline16 size={16} /></button>}</span></header>{readOnlyNote}{(editableMarkdown || draft.dirty) && <p className="dsh-ssh-preview-edit-status" role="status">{draft.message || (draft.dirty ? t("sftp-client.unsavedDraftKeptInThisBrowserTab") : locked ? t("sftp-client.autoRefreshReadOnly") : t("sftp-client.editDirectlyCtrlCmdSToSave"))}{draftActions}</p>}{error && preview && <p className="dsh-ssh-preview-refresh-error" role="status">{t("sftp-client.refreshFailedPreviousContentKept")}{error}</p>}
+    <div ref={inlineBody} className="dsh-ssh-file-preview-body dsh-ssh-scroll-surface"><SftpPreviewContent markdownEditor={markdownEditor} entry={entry} preview={preview} error={preview ? undefined : error} fileUrl={previewUrl} downloadUrl={downloadUrl} downloadAllowed={downloadAllowed} /></div>
+  </section><Modal backdropBlur={false} open={expanded} onClose={() => setExpanded(false)} title={t("sftp-client.preview", [entry.name])} headless className="dsh-ssh-preview-modal"><section className="dsh-ssh-preview-modal-shell"><header><span><strong title={entry.name}>{entry.name}</strong><small>{formatBytes(preview?.size ?? entry.size)}</small></span><span className="dsh-ssh-file-preview-actions">{controls}{downloadAllowed && <a onClick={trackDownloadClick} href={downloadUrl} aria-label={t("sftp-client.downloadFile")} title={t("sftp-client.downloadFile")}><IconDownloadOutline16 size={16} /></a>}<button type="button" aria-label={t("sftp-client.closePreview")} title={t("sftp-client.closePreview")} onClick={() => setExpanded(false)}><IconCloseOutline16 size={16} /></button></span></header>{readOnlyNote}{(editableMarkdown || draft.dirty) && <p className="dsh-ssh-preview-edit-status" role="status">{draft.message || (draft.dirty ? t("sftp-client.unsavedDraftKeptInThisBrowserTab") : locked ? t("sftp-client.autoRefreshReadOnly") : t("sftp-client.editDirectlyCtrlCmdSToSave"))}{draftActions}</p>}{error && preview && <p className="dsh-ssh-preview-refresh-error" role="status">{t("sftp-client.refreshFailedPreviousContentKept")}{error}</p>}<LocalTransferTasks /><div ref={modalBody} className="dsh-ssh-file-preview-body is-modal dsh-ssh-scroll-surface"><SftpPreviewContent markdownEditor={markdownEditor} entry={entry} preview={preview} error={preview ? undefined : error} fileUrl={previewUrl} downloadUrl={downloadUrl} downloadAllowed={downloadAllowed} /></div></section></Modal>{confirmDialog}</>
 }
 
-const SftpPreviewContent = memo(function SftpPreviewContent({ entry, preview, error, fileUrl, downloadUrl, markdownEditor }: { entry: SftpEntryView; preview: SftpFilePreviewView | undefined; error: string | undefined; fileUrl(path: string, inline?: boolean): string; downloadUrl: string; markdownEditor?: ReactNode }): JSX.Element {
-  if (error) return <div className="dsh-ssh-file-binary"><p className="dsh-ssh-directory-error" role="alert">{error}</p><a onClick={trackDownloadClick} href={downloadUrl} download={entry.name}><IconDownloadOutline16 size={16} />{t("sftp-client.downloadFile")}</a></div>
+const SftpPreviewContent = memo(function SftpPreviewContent({ entry, preview, error, fileUrl, downloadUrl, markdownEditor, downloadAllowed = true }: { entry: SftpEntryView; preview: SftpFilePreviewView | undefined; error: string | undefined; fileUrl(path: string, inline?: boolean): string; downloadUrl: string; markdownEditor?: ReactNode; downloadAllowed?: boolean }): JSX.Element {
+  if (error) return <div className="dsh-ssh-file-binary"><p className="dsh-ssh-directory-error" role="alert">{error}</p>{downloadAllowed && <a onClick={trackDownloadClick} href={downloadUrl} download={entry.name}><IconDownloadOutline16 size={16} />{t("sftp-client.downloadFile")}</a>}</div>
   if (preview === undefined) return <p className="dsh-ssh-sftp-state">{t("sftp-client.openingFile")}</p>
   if (markdownEditor) return <>{markdownEditor}</>
   if (preview.kind === 'text' && preview.mimeType === 'text/html') return <HtmlFilePreview text={preview.text || ''} name={entry.name} truncated={Boolean(preview.truncated)} />
-  if (preview.kind === 'text' && preview.mimeType === 'text/markdown') return <><article className="dsh-ssh-markdown-preview"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: props => <a {...props} target="_blank" rel="noreferrer" /> }}>{preview.text || ''}</ReactMarkdown></article>{preview.truncated && <small>{t("sftp-client.largeFileShowingTheFirst1MbOnlyDownload")}</small>}</>
+  if (preview.kind === 'text' && preview.mimeType === 'text/markdown') return <><article className="dsh-ssh-markdown-preview"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: props => <a {...props} target="_blank" rel="noreferrer" />, pre: MarkdownCodeFence }}>{preview.text || ''}</ReactMarkdown></article>{preview.truncated && <small>{t("sftp-client.largeFileShowingTheFirst1MbOnlyDownload")}</small>}</>
   if (preview.kind === 'text') return <><pre>{preview.text || ''}</pre>{preview.truncated && <small>{t("sftp-client.largeFileShowingTheFirst1MbOnlyDownload")}</small>}</>
-  if (preview.kind === 'image') return <ImagePreview key={fileUrl(entry.path, true)} url={fileUrl(entry.path, true)} name={entry.name} downloadUrl={downloadUrl} />
+  if (preview.kind === 'image') return <ImagePreview key={fileUrl(entry.path, true)} url={fileUrl(entry.path, true)} name={entry.name} downloadUrl={downloadUrl} downloadAllowed={downloadAllowed} />
   if (preview.kind === 'pdf') return <iframe src={fileUrl(entry.path, true)} title={entry.name} />
-  return <div className="dsh-ssh-file-binary"><IconDataOutline16 size={24} /><strong>{preview.previewUnavailable === 'too-large' ? t("sftp-client.previewTooLarge") : t("sftp-client.thisFileCannotBePreviewedDirectly")}</strong><p>{preview.mimeType}</p><a onClick={trackDownloadClick} href={downloadUrl} download={entry.name}><IconDownloadOutline16 size={16} />{t("sftp-client.downloadFile")}</a></div>
+  return <div className="dsh-ssh-file-binary"><IconDataOutline16 size={24} /><strong>{preview.previewUnavailable === 'too-large' ? t("sftp-client.previewTooLarge") : t("sftp-client.thisFileCannotBePreviewedDirectly")}</strong><p>{preview.mimeType}</p>{downloadAllowed && <a onClick={trackDownloadClick} href={downloadUrl} download={entry.name}><IconDownloadOutline16 size={16} />{t("sftp-client.downloadFile")}</a>}</div>
 })
 
-function ImagePreview({ url, name, downloadUrl }: { url: string; name: string; downloadUrl: string }): JSX.Element {
+function ImagePreview({ url, name, downloadUrl, downloadAllowed = true }: { url: string; name: string; downloadUrl: string; downloadAllowed?: boolean }): JSX.Element {
   const [failed, setFailed] = useState(false)
-  return failed ? <div className="dsh-ssh-file-binary"><strong>{t("sftp-client.thisFileCannotBePreviewedDirectly")}</strong><a href={downloadUrl} download={name} onClick={trackDownloadClick}>{t("sftp-client.downloadFile")}</a></div> : <img src={url} alt={name} onError={() => setFailed(true)} />
+  return failed ? <div className="dsh-ssh-file-binary"><strong>{t("sftp-client.thisFileCannotBePreviewedDirectly")}</strong>{downloadAllowed && <a href={downloadUrl} download={name} onClick={trackDownloadClick}>{t("sftp-client.downloadFile")}</a>}</div> : <img src={url} alt={name} onError={() => setFailed(true)} />
 }
 
 function formatBytes(value: number): string {

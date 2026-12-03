@@ -3,11 +3,12 @@ import { normalizeSftpPathMappings } from './sftp-path-mapping.js'
 import { exportConfiguration, previewConfiguration, importConfiguration } from './config-backup.js'
 import { randomBytes } from 'node:crypto'
 import { uploadEndpointFile } from './endpoint-upload.js'
-import { defaultDownloadConcurrency, defaultUploadConcurrency, transferConcurrencyChoices } from './transfer-concurrency.js'
+import { defaultDownloadConcurrency, defaultUploadConcurrency, effectiveTransferConcurrency, transferConcurrencyChoices } from './transfer-concurrency.js'
 import type { UploadOptions } from './sftp-upload-writer.js'
 import { DownloadProgressStore } from './download-progress.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream/promises'
+import { readFile } from 'node:fs/promises'
 import { HostKeyRequiredError, SshConnector } from './connector.js'
 import { SshCredentialVault } from './credentials.js'
 import {
@@ -22,8 +23,12 @@ import { AiTerminalManager, BrowserTerminalManager } from './terminal.js'
 import { parseTemporarySshCommand } from './temporary-terminal.js'
 import { streamTerminalOutput } from './terminal-stream.js'
 import { streamWorkspaceEvents } from './workspace-events.js'
+import { sessionRemotes } from './session-remotes.js'
 import { normalizeGitHubProxy } from './github-http.js'
-import { listSftpDirectory, openSftpFile, readSftpFilePreview, statSftpPath, uploadSftpFile } from './sftp.js'
+import { listSftpDirectory, mimeTypeFor, openSftpFile, readSftpFilePreview, statSftpPath, uploadSftpFile } from './sftp.js'
+import { readRemoteFilePreview } from './remote-file-preview.js'
+import { fileEndpointIds, canTransferFiles } from './file-access-policy.js'
+import { MAX_MEDIA_PREVIEW_BYTES } from './text-preview.js'
 import { ActivityEventBus, streamActivityEvents } from './activity-events.js'
 import { deleteLocalWorkspaceEntries, listLocalWorkspace, openLocalWorkspaceFile, readLocalWorkspacePreview, statLocalWorkspacePath } from './local-workspace.js'
 import { connectFtpProfile } from './ftp-adapter.js'
@@ -106,6 +111,17 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
   const relative = url.pathname.slice(prefix.length).replace(/^\/+|\/+$/g, '')
   const segments = relative ? relative.split('/').map(decodeURIComponent) : []
   const method = req.method ?? 'GET'
+
+  if (method === 'GET' && relative === 'assets/mermaid-renderer.js') {
+    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+    res.statusCode = 200
+    res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('Vary', 'Accept-Encoding')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (gzip) res.setHeader('Content-Encoding', 'gzip')
+    return void res.end(await readFile(new URL(gzip ? './mermaid-renderer.js.gz' : './mermaid-renderer.js', import.meta.url)))
+  }
 
   if (method === 'GET' && segments[0] === 'host-mentions') {
     res.setHeader('Cache-Control', 'no-store')
@@ -206,30 +222,73 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
   }
 
   if (segments[0] === 'file-transfer') {
+    if (segments[1] === 'preferences' && segments.length === 2) {
+      if (method === 'PUT') {
+        requireMutationHeader(req)
+        const body = await readObject(req)
+        if (body.onlyIfUnset !== undefined && typeof body.onlyIfUnset !== 'boolean') throw httpError(400, 'onlyIfUnset must be boolean')
+        for (const key of ['uploadConcurrency', 'downloadConcurrency'] as const) {
+          if (body[key] !== undefined && (typeof body[key] !== 'number' || !transferConcurrencyChoices.includes(body[key] as number))) throw httpError(400, `Invalid ${key}`)
+        }
+        const current = runtime.store.settings()
+        if ((body.uploadConcurrency !== undefined && (!body.onlyIfUnset || current.sftpUploadConcurrency === undefined)) || (body.downloadConcurrency !== undefined && (!body.onlyIfUnset || current.sftpDownloadConcurrency === undefined))) {
+          await runtime.store.update(state => {
+            if (body.uploadConcurrency !== undefined && (!body.onlyIfUnset || state.settings.sftpUploadConcurrency === undefined)) state.settings.sftpUploadConcurrency = body.uploadConcurrency as number
+            if (body.downloadConcurrency !== undefined && (!body.onlyIfUnset || state.settings.sftpDownloadConcurrency === undefined)) state.settings.sftpDownloadConcurrency = body.downloadConcurrency as number
+          })
+        }
+      }
+      if (method === 'GET' || method === 'PUT') {
+        const settings = runtime.store.settings()
+        return sendJson(res, 200, {
+          uploadConcurrency: effectiveTransferConcurrency(settings.sftpUploadConcurrency, defaultUploadConcurrency),
+          downloadConcurrency: effectiveTransferConcurrency(settings.sftpDownloadConcurrency, defaultDownloadConcurrency),
+        })
+      }
+    }
+    const scopedSession = url.searchParams.get('sessionId')
+    const authorize = (): void => {
+      if (scopedSession === null) return
+      const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
+      const access = runtime.store.injection(requireText(scopedSession, 'sessionId', 200))
+      if (!access || !fileEndpointIds(access).includes(endpointId)) throw httpError(403, '当前会话未授权此文件连接')
+      if ((segments[1] === 'upload' || segments[1] === 'download' && url.searchParams.get('inline') !== '1') && !canTransferFiles(access, endpointId)) throw httpError(403, '当前会话仅允许浏览此文件连接，请先开启传输权限')
+    }
+    authorize()
+    if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
+      const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
+      const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
+      const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
+      const controller = new AbortController()
+      const abort = (): void => { if (!res.writableEnded) controller.abort() }
+      res.once('close', abort)
+      try { return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await readRemoteFilePreview(session, path, controller.signal); authorize(); return result }, controller.signal)) }
+      finally { res.off('close', abort) }
+    }
     if (method === 'PUT' && segments[1] === 'upload' && segments.length === 2) {
       requireMutationHeader(req)
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const directory = requireRawText(url.searchParams.get('directory'), 'directory', 4096)
       const name = requireRemoteFilename(url.searchParams.get('name'))
       return handleBrowserUpload(req, res, url, uploads, (signal, length, options) =>
-        uploadEndpointFile(runtime.files, endpointId, directory, name, req, signal, length, undefined, options))
+        uploadEndpointFile(runtime.files, endpointId, directory, name, req, signal, length, authorize, options))
     }
     if (method === 'GET' && segments[1] === 'stat' && segments.length === 2) {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
       const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
-      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, session => session.stat(path)))
+      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await session.stat(path); authorize(); return result }))
     }
     if (method === 'GET' && segments[1] === 'endpoints' && segments.length === 2) return sendJson(res, 200, runtime.files.endpoints())
     if (method === 'GET' && segments[1] === 'directory' && segments.length === 2) {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
-      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, session => session.list(url.searchParams.get('path') ?? session.endpoint.initialPath)))
+      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await session.list(url.searchParams.get('path') ?? session.endpoint.initialPath); authorize(); return result }))
     }
     if (method === 'GET' && segments[1] === 'download' && segments.length === 2) {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const requestedPath = requireRawText(url.searchParams.get('path'), 'path', 4096)
-      const concurrency = Number(url.searchParams.get('concurrency') ?? defaultDownloadConcurrency)
+      const concurrency = Number(url.searchParams.get('concurrency') ?? effectiveTransferConcurrency(runtime.store.settings().sftpDownloadConcurrency, defaultDownloadConcurrency))
       if (!transferConcurrencyChoices.includes(concurrency)) throw httpError(400, 'Invalid download concurrency')
       return streamRemoteEndpointFile(req, res, runtime, endpointId, requestedPath, concurrency)
     }
@@ -829,20 +888,11 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     if (method === 'GET' && segments.length === 1) {
       if (!sessionId) throw httpError(400, 'sessionId is required')
       const injection = runtime.store.injection(sessionId)
-      if (injection === undefined || injection.profileIds.length === 0) return sendJson(res, 200, { injection: null, profiles: [], terminals: [] })
-      const profiles = injection.profileIds.map(profileId => runtime.store.profile(profileId)).filter((profile): profile is SshProfile => profile !== undefined).map(profile => ({
-        id: profile.id,
-        name: profile.name,
-        host: profile.host,
-        port: profile.port,
-        username: profile.username,
-        cwd: injection.workingDirectories[profile.id] ?? '~',
-        mountedDirectories: runtime.store.remoteProjects(profile.id).filter(project => (injection.mountedProjectIds?.[profile.id] ?? [injection.workingProjectIds[profile.id]]).includes(project.id)).map(({ id, name, path }) => ({ id, name, path })),
-      }))
+      const profiles = sessionRemotes(injection, runtime.store.profiles(), runtime.store.ftpProfiles(), runtime.store.remoteProjects())
       return sendJson(res, 200, {
-        injection,
+        injection: injection ?? null,
         profiles,
-        terminals: injection.permission === 'terminal' ? runtime.aiTerminals.activity(sessionId, url.searchParams.get('detail') === '1') : [],
+        terminals: injection?.permission === 'terminal' ? runtime.aiTerminals.activity(sessionId, url.searchParams.get('detail') === '1') : [],
       })
     }
     if (method === 'DELETE' && segments[1] === 'terminals' && segments[2] !== undefined && segments.length === 3) {
@@ -951,8 +1001,11 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
         maxOutputChars: requireInteger(body.maxOutputChars, 'maxOutputChars', 1000, 1_000_000),
         ...(typeof body.githubProxy === 'string' && body.githubProxy.trim() !== '' ? { githubProxy: normalizeGitHubProxy(body.githubProxy) } : {}),
       }
-      await runtime.store.update(state => { state.settings = settings })
-      return sendJson(res, 200, settings)
+      await runtime.store.update(state => { state.settings = { ...settings,
+        ...(state.settings.sftpUploadConcurrency === undefined ? {} : { sftpUploadConcurrency: state.settings.sftpUploadConcurrency }),
+        ...(state.settings.sftpDownloadConcurrency === undefined ? {} : { sftpDownloadConcurrency: state.settings.sftpDownloadConcurrency }),
+      } })
+      return sendJson(res, 200, runtime.store.settings())
     }
   }
 
@@ -1346,6 +1399,15 @@ async function streamRemoteEndpointFile(req: IncomingMessage, res: ServerRespons
   try {
     session = await runtime.files.connect(endpointId, controller.signal)
     const entry = await session.stat(requestedPath, controller.signal)
+    const query = new URL(req.url ?? '/', 'http://ssh.local').searchParams
+    const scopedSession = query.get('sessionId')
+    if (scopedSession !== null) {
+      const access = runtime.store.injection(scopedSession)
+      if (!access || !fileEndpointIds(access).includes(endpointId)) throw httpError(403, '当前会话未授权此文件连接')
+      const mime = mimeTypeFor(entry.path)
+      const mediaPreview = query.get('inline') === '1' && entry.kind === 'file' && (mime.startsWith('image/') || mime === 'application/pdf') && Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= MAX_MEDIA_PREVIEW_BYTES
+      if (!canTransferFiles(access, endpointId) && !mediaPreview) throw httpError(403, '当前会话仅允许浏览此文件连接')
+    }
     const resolvedFtpEntry = session.endpoint.kind === 'ftp' && typeof entry.navigable === 'boolean'
     if (entry.kind !== 'file' && entry.kind !== 'directory' && !resolvedFtpEntry) throw httpError(400, 'this remote entry cannot be downloaded')
     const basename = remoteName(entry.path) || remoteName(requestedPath) || 'download'
@@ -1354,9 +1416,11 @@ async function streamRemoteEndpointFile(req: IncomingMessage, res: ServerRespons
     const filename = directory ? `${basename}.tar` : basename
     res.statusCode = 200
     res.setHeader('Cache-Control', 'private, no-store')
-    res.setHeader('Content-Type', directory ? 'application/x-tar' : 'application/octet-stream')
+    const inline = !directory && new URL(req.url ?? '/', 'http://ssh.local').searchParams.get('inline') === '1'
+    res.setHeader('Content-Type', directory ? 'application/x-tar' : inline ? mimeTypeFor(entry.path) : 'application/octet-stream')
     if (entry.kind === 'file' && Number.isSafeInteger(entry.size) && entry.size >= 0) res.setHeader('Content-Length', String(entry.size))
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(filename)}`)
+    if (inline) res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
     res.setHeader('X-Content-Type-Options', 'nosniff')
     if (tasks !== undefined) await streamRemoteTar(session, tasks, res, controller.signal)
     else {

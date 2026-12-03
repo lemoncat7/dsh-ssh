@@ -1,6 +1,6 @@
 import { useSshLocale } from './use-ssh-locale.js'
 import { t } from './i18n.js'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   IconCloseOutlineRegular as IconCloseOutline16,
   IconCodeOutlineRegular as IconCodeOutline16,
@@ -13,7 +13,8 @@ import {
   type ActivityTerminalView,
   type ActivityView,
 } from './client-api.js'
-import { ActivitySftpBrowser, LocalWorkspaceBrowser } from './sftp-client.js'
+import { ActivityFtpBrowser, ActivitySftpBrowser, LocalWorkspaceBrowser } from './sftp-client.js'
+import { useWorkspaceRefresh } from './use-workspace-refresh.js'
 import { InteractiveTerminal, dropActivityTerminalView } from './activity-terminal.js'
 import { ServerGlyph, errorMessage, shortId } from './ui-components.js'
 
@@ -35,6 +36,8 @@ export interface ActivityController {
 export function SshActivityPanel(props: DetailsProps & { controller: ActivityController }): JSX.Element {
   useSshLocale()
   const sessionId = String(props.sessionId)
+  const activeSession = useRef(sessionId)
+  activeSession.current = sessionId
   const [documentVisible, setDocumentVisible] = useState(() => !document.hidden)
   useEffect(() => {
     const update = (): void => setDocumentVisible(!document.hidden)
@@ -44,9 +47,11 @@ export function SshActivityPanel(props: DetailsProps & { controller: ActivityCon
   const visible = props.visible !== false && documentVisible
   const [activity, setActivity] = useState<ActivityView>()
   const [view, setView] = useState<ActivityViewMode>(() => props.controller.requestedView(sessionId) ?? 'local-directory')
+  const [selectedProfile, setSelectedProfile] = useState(() => props.controller.selected(sessionId))
   const [error, setError] = useState<string>()
 
   useEffect(() => props.controller.subscribe(() => {
+    setSelectedProfile(props.controller.selected(sessionId))
     const requested = props.controller.requestedView(sessionId)
     if (requested !== undefined) setView(requested)
   }), [props.controller, sessionId])
@@ -54,17 +59,19 @@ export function SshActivityPanel(props: DetailsProps & { controller: ActivityCon
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const next = await loadActivity(sessionId, signal)
-      if (signal?.aborted) return
+      if (signal?.aborted || activeSession.current !== sessionId) return
       setActivity(next)
-      if (next.injection?.permission !== 'terminal') {
+      if (next.injection?.permission !== 'terminal' || !next.profiles.some(profile => profile.kind !== 'ftp')) {
         if (props.controller.requestedView(sessionId) === 'terminals') props.controller.open(sessionId, undefined, 'local-directory')
         setView(current => current === 'terminals' ? 'local-directory' : current)
       }
       setError(undefined)
     } catch (reason) {
-      if (!signal?.aborted) setError(errorMessage(reason))
+      if (!signal?.aborted && activeSession.current === sessionId) setError(errorMessage(reason))
     }
   }, [props.controller, sessionId])
+
+  useWorkspaceRefresh(async () => { if (visible) await refresh() })
 
   useEffect(() => {
     if (!visible) return
@@ -92,22 +99,23 @@ export function SshActivityPanel(props: DetailsProps & { controller: ActivityCon
     {activity && <nav className="dsh-ssh-activity-tabs" aria-label={t("activity-panel.sshActivityView")}>
       <button type="button" data-ssh-interactive="choice" className={view === 'local-directory' ? 'is-active' : ''} aria-pressed={view === 'local-directory'} onClick={() => props.controller.open(sessionId, undefined, 'local-directory')}><IconFolderOpenOutline16 size={16} />{t("activity-panel.sessionDirectory")}</button>
       {activity.profiles.length > 0 && <button type="button" data-ssh-interactive="choice" className={view === 'remote-directory' ? 'is-active' : ''} aria-pressed={view === 'remote-directory'} onClick={() => props.controller.open(sessionId, undefined, 'remote-directory')}><ServerGlyph />{t("activity-panel.remoteDirectory")}</button>}
-      {activity.injection?.permission === 'terminal' && <button type="button" data-ssh-interactive="choice" className={view === 'terminals' ? 'is-active' : ''} aria-pressed={view === 'terminals'} onClick={() => props.controller.open(sessionId, undefined, 'terminals')}><IconCodeOutline16 size={16} />{t("activity-panel.terminal")}{activity.terminals.length > 0 && <em>{activity.terminals.length}</em>}</button>}
+      {activity.injection?.permission === 'terminal' && activity.profiles.some(profile => profile.kind !== 'ftp') && <button type="button" data-ssh-interactive="choice" className={view === 'terminals' ? 'is-active' : ''} aria-pressed={view === 'terminals'} onClick={() => props.controller.open(sessionId, undefined, 'terminals')}><IconCodeOutline16 size={16} />{t("activity-panel.terminal")}{activity.terminals.length > 0 && <em>{activity.terminals.length}</em>}</button>}
     </nav>}
     <div className="dsh-ssh-activity-body">
       {activity === undefined ? <p className="dsh-ssh-activity-state" role="status">{t("activity-panel.readingSshSessions")}</p>
         : view === 'local-directory' ? (props.visible !== false && <LocalWorkspaceBrowser sessionId={sessionId} />)
-          : view === 'remote-directory' ? (props.visible !== false && <RemoteDirectoryActivity sessionId={sessionId} profiles={activity.profiles} selectedProfileId={props.controller.selected(sessionId)} onProfile={profileId => props.controller.open(sessionId, profileId, 'remote-directory')} onSaved={refresh} />)
+          : view === 'remote-directory' ? (props.visible !== false && <RemoteDirectoryActivity sessionId={sessionId} profiles={activity.profiles} canTransferFtp={activity.injection?.filePermission === 'transfer'} selectedProfileId={selectedProfile} onProfile={profileId => props.controller.open(sessionId, profileId, 'remote-directory')} onSaved={refresh} />)
             : <TerminalActivity sessionId={sessionId} viewId={props.viewId} terminals={activity.terminals} visible={visible} onClosed={refresh} />}
       {error && <p className="dsh-ssh-inline-error" role="alert">{error}</p>}
     </div>
   </section>
 }
 
-function RemoteDirectoryActivity({ sessionId, profiles, selectedProfileId, onProfile, onSaved }: { sessionId: string; profiles: ActivityProfileView[]; selectedProfileId?: string | undefined; onProfile(id: string): void; onSaved(): Promise<void> }): JSX.Element {
+function RemoteDirectoryActivity({ sessionId, profiles, canTransferFtp, selectedProfileId, onProfile, onSaved }: { sessionId: string; profiles: ActivityProfileView[]; canTransferFtp: boolean; selectedProfileId?: string | undefined; onProfile(id: string): void; onSaved(): Promise<void> }): JSX.Element {
   useSshLocale()
   const profile = profiles.find(item => item.id === selectedProfileId) ?? profiles[0]
   if (profile === undefined) return <div className="dsh-ssh-activity-empty"><IconFolderOpenOutline16 size={22} /><strong>{t("activity-panel.noRemoteToBrowse")}</strong><p>{t("activity-panel.allowTheCurrentSessionToAccessAHostIn")}</p></div>
+  if (profile.kind === 'ftp') return <ActivityFtpBrowser key={profile.id} sessionId={sessionId} profile={profile} profiles={profiles} onProfile={onProfile} canTransfer={canTransferFtp} />
   return <ActivitySftpBrowser key={profile.id} sessionId={sessionId} profile={profile} profiles={profiles} onProfile={onProfile} onSaved={onSaved} />
 }
 

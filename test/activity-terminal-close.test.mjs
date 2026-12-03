@@ -76,7 +76,7 @@ test('activity API requests lightweight metadata by default and history only wit
   let route
   const calls=[]
   registerSshApi({register(value){route=value;return()=>{}}},'/ssh-local/v1',{
-    store:{injection:()=>({profileIds:['host'],permission:'terminal',workingDirectories:{}}),profile:()=>({id:'host',name:'Host'}),remoteProjects:()=>[]},
+    store:{injection:()=>({profileIds:['host'],permission:'terminal',workingDirectories:{}}),profiles:()=>[{id:'host',name:'Host'}],ftpProfiles:()=>[],remoteProjects:()=>[]},
     aiTerminals:{activity(owner,detail){calls.push([owner,detail]);return [{terminalId:'t',...(detail?{commands:['history'],scrollback:'history'}:{})}]}},
   })
   const server=createServer((req,res)=>void route.handler(req,res))

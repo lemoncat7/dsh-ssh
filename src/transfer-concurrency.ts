@@ -1,5 +1,8 @@
 export const transferConcurrencyChoices = [1, 2, 4, 8, 16]
 export const defaultUploadConcurrency = 4
+export function effectiveTransferConcurrency(value: unknown, fallback: number): number {
+  return typeof value === 'number' && transferConcurrencyChoices.includes(value) ? value : fallback
+}
 const key = 'dsh-ssh:sftp-upload-concurrency'
 let preference = defaultUploadConcurrency
 

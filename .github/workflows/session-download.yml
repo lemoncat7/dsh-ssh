@@ -4,7 +4,10 @@ on:
   push:
     paths:
       - src/session-file-download.ts
+      - src/sftp.ts
+      - src/sftp-download-reader.ts
       - test/session-file-download.test.mjs
+      - test/session-download-parallel.test.mjs
       - package.json
       - package-lock.json
       - tsconfig.json
@@ -13,7 +16,10 @@ on:
   pull_request:
     paths:
       - src/session-file-download.ts
+      - src/sftp.ts
+      - src/sftp-download-reader.ts
       - test/session-file-download.test.mjs
+      - test/session-download-parallel.test.mjs
       - package.json
       - package-lock.json
       - tsconfig.json
@@ -45,4 +51,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: node --test test/session-file-download.test.mjs
+      - run: node --test test/session-file-download.test.mjs test/session-download-parallel.test.mjs test/sftp-download-reader.test.mjs

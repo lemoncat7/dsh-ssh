@@ -1,6 +1,6 @@
 export const SSH_API = '/ssh-local/v1'
 import { createBrowserTransfer, registerBrowserTransferCancellation, updateBrowserTransfer } from './browser-transfers.js'
-import { readUploadConcurrency } from './transfer-concurrency.js'
+import { readUploadConcurrency, readDownloadConcurrency, saveUploadConcurrency, saveDownloadConcurrency } from './transfer-concurrency.js'
 import { createSharedRead } from './shared-read.js'
 import type { MountMode, WorkspaceMountConfiguration } from './domain.js'
 export function loadNativeDirectorySupport(): Promise<{ available: boolean }> { return api('/activity/native-directory') }
@@ -83,7 +83,7 @@ export interface GistSyncView {
 }
 export interface GitHubDeviceFlowStart { id: string; userCode: string; verificationUri: string; expiresAt: number; retryAfterMs: number }
 export type GitHubDeviceFlowStatus = { state: 'pending'; retryAfterMs: number } | { state: 'complete'; login: string }
-export interface ActivityProfileView { id: string; name: string; host: string; port: number; username: string; cwd: string; mountedDirectories?: Array<{ id: string; name: string; path: string }> }
+export interface ActivityProfileView { id: string; name: string; host: string; port: number; username: string; cwd: string; endpointId?: string; kind?: 'sftp' | 'ftp'; protocol?: FileEndpointView['protocol']; mountedDirectories?: Array<{ id: string; name: string; path: string }> }
 export interface ActivityCommandView { id: string; command: string; submitted: boolean; startedAt: number; completedAt: number; output: string; waitReason: string; truncated: boolean }
 export interface ActivityTerminalView {
   terminalId: string; profileId: string; name: string; cwd: string; createdAt: number
@@ -141,6 +141,35 @@ export function inspectFileEndpointEntry(paneId: string, endpointId: string, pat
 export function loadFileEndpointDirectory(paneId: string, endpointId: string, path?: string): Promise<SftpDirectoryView> {
   const query = new URLSearchParams({ paneId, endpointId }); if (path !== undefined) query.set('path', path)
   return api(`/file-transfer/directory?${query.toString()}`)
+}
+export function activityFileQuery(sessionId: string, endpointId: string, paneId: string, path: string): string {
+  return new URLSearchParams({ sessionId, endpointId, paneId, path }).toString()
+}
+export interface TransferPreferences { uploadConcurrency: number; downloadConcurrency: number }
+let initializingTransferPreferences: Promise<TransferPreferences> | undefined
+export async function saveTransferPreferences(patch: Partial<TransferPreferences> & { onlyIfUnset?: boolean }): Promise<TransferPreferences> {
+  const result = await api<TransferPreferences>('/file-transfer/preferences', { method: 'PUT', body: JSON.stringify(patch) })
+  saveUploadConcurrency(result.uploadConcurrency); saveDownloadConcurrency(result.downloadConcurrency)
+  return result
+}
+export function initializeTransferPreferences(): Promise<TransferPreferences> {
+  return initializingTransferPreferences ??= saveTransferPreferences({ uploadConcurrency: readUploadConcurrency(), downloadConcurrency: readDownloadConcurrency(), onlyIfUnset: true }).finally(() => { initializingTransferPreferences = undefined })
+}
+export function loadActivityFileDirectory(sessionId: string, endpointId: string, paneId: string, path: string): Promise<SftpDirectoryView> {
+  return api(`/file-transfer/directory?${activityFileQuery(sessionId, endpointId, paneId, path)}`)
+}
+export function loadActivityFileEntry(sessionId: string, endpointId: string, paneId: string, path: string, signal?: AbortSignal): Promise<SftpEntryView> {
+  return api(`/file-transfer/stat?${activityFileQuery(sessionId, endpointId, paneId, path)}`, { signal: signal ?? null })
+}
+export function loadActivityFilePreview(sessionId: string, endpointId: string, paneId: string, path: string, signal?: AbortSignal): Promise<SftpFilePreviewView> {
+  return api(`/file-transfer/preview?${activityFileQuery(sessionId, endpointId, paneId, path)}`, { signal: signal ?? null })
+}
+export function activityFileUrl(sessionId: string, endpointId: string, paneId: string, path: string, inline = false): string {
+  return `${SSH_API}/file-transfer/download?${activityFileQuery(sessionId, endpointId, paneId, path)}${inline ? '&inline=1' : ''}`
+}
+export function uploadActivityFtpFile(sessionId: string, endpointId: string, directory: string, file: File): Promise<{ path: string; name: string; size: number }> {
+  const query = new URLSearchParams({ sessionId, endpointId, directory, name: file.name })
+  return uploadBrowserFile(`${SSH_API}/file-transfer/upload?${query}`, file)
 }
 export function fileEndpointDownloadUrl(endpointId: string, path: string, concurrency: number): string {
   return `${SSH_API}/file-transfer/download?${new URLSearchParams({ endpointId, path, concurrency: String(concurrency) }).toString()}`

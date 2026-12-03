@@ -9,6 +9,7 @@ test('streams a browser-local download through an independent endpoint session',
   let connectCount = 0
   let closeCount = 0
   registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', {
+    store: { settings: () => ({}) },
     files: {
       async connect(endpointId) {
         connectCount += 1
@@ -49,6 +50,7 @@ test('streams a directory as a tar archive and closes the endpoint session', asy
   let route
   let closeCount = 0
   registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', {
+    store: { settings: () => ({}) },
     files: {
       async connect(endpointId) {
         return {
@@ -90,6 +92,7 @@ for (const kind of ['symlink', 'other']) for (const directory of [false, true]) 
     let closed = 0
     const downloaded = []
     registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', {
+    store: { settings: () => ({}) },
       files: { async connect() { return {
         endpoint: { kind: 'ftp' },
         async stat(path) { return { name: 'alias', path, kind, navigable: directory, size: 1 } },

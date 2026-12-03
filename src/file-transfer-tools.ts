@@ -18,8 +18,8 @@ const output = { schema: { type: 'string' as const }, render: (_args: unknown, v
 const DOWNLOAD_USAGE = 'Before calling file_download_to_local, determine that the task actually requires a saved local copy of this file. This tool saves remote bytes to disk; it is not a remote content-reading tool. Merely viewing, searching, or checking remote file contents is not a reason to download. If authorized remote access can satisfy that need without a local copy, do not download. Available transfer permission alone does not establish a need to download. Assess necessity before invoking the tool; this does not add a user-confirmation step or change existing approval policy.'
 
 export function registerFileTransferTools(ctx: Context, store: SshStore, files: RemoteFileSystems, transfers: FileTransferManager, register?: RegisterOperation): () => void {
-  const downloads = new SessionFileDownloads(files)
-  const uploads = new SessionFileUploads(files)
+  const downloads = new SessionFileDownloads(files, () => store.settings().sftpDownloadConcurrency)
+  const uploads = new SessionFileUploads(files, () => store.settings().sftpUploadConcurrency)
   const definitions = [endpointListTool(store, files), directoryListTool(store, files), transferStartTool(store, transfers), transferStatusTool(store, transfers), transferCancelTool(store, transfers), downloadTool(store, downloads), uploadTool(store, uploads)]
   const disposers = definitions.map(definition => register ? register(definition) : ctx.tools.register(definition,{when:({agent})=>{const injection=store.injection(agent.session.id);const view={tools:[definition],sections:[],contexts:[],variables:{}};applyVisibility(view,injection);return view.tools.length>0}}))
   const disposeApproval = ctx.on('tools/pre-execute', async (exec, next) => {

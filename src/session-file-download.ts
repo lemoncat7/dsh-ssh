@@ -5,6 +5,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { RemoteFileSystems } from './remote-file-systems.js'
 import type { RemoteFileSystemSession } from './remote-files.js'
+import { defaultDownloadConcurrency, effectiveTransferConcurrency } from './transfer-concurrency.js'
 
 const DOWNLOAD_TIMEOUT_MS = 300_000
 
@@ -14,11 +15,12 @@ interface DownloadRequest { endpointId: string; remotePath: string; sessionDirec
 export class SessionFileDownloads {
   private readonly active = new Set<AbortController>()
   private closed = false
-  constructor(private readonly files: RemoteFileSystems) {}
+  constructor(private readonly files: RemoteFileSystems, private readonly concurrency: () => number | undefined = () => defaultDownloadConcurrency) {}
 
   async download(request: DownloadRequest, callerSignal: AbortSignal, assertAllowed: () => void) {
     if (this.closed) throw new Error('文件下载服务已停止')
     if (this.active.size >= 2) throw new Error('已有两个文件正在下载，请稍后重试')
+    const concurrency = effectiveTransferConcurrency(this.concurrency(), defaultDownloadConcurrency)
     const controller = new AbortController()
     const signal = AbortSignal.any([callerSignal, controller.signal])
     const timer = setTimeout(() => controller.abort(new Error('文件下载连续 5 分钟没有进展，请重试')), DOWNLOAD_TIMEOUT_MS)
@@ -71,7 +73,7 @@ export class SessionFileDownloads {
       // Either side failing cancels the other side; wait for both before removing staging files.
       const stop = (error: unknown): never => { controller.abort(error); throw error }
       const writes = sink.catch(stop)
-      const reads = Promise.resolve().then(() => session!.download(entry.path, meter, signal)).catch(stop)
+      const reads = Promise.resolve().then(() => session!.download(entry.path, meter, signal, { size: entry.size, concurrency })).catch(stop)
       const outcomes = await Promise.allSettled([reads, writes])
       signal.throwIfAborted()
       for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason

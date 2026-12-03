@@ -80,7 +80,7 @@ test('local download tool defaults to owning session cwd and follows approval, v
   const root = await mkdtemp(join(tmpdir(), 'ssh-download-tool-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   let permission = 'transfer', enabled = true, approval = true, localDownload = true, connected = 0
-  const store = { injection(id) { return id === 'owner' && enabled ? {
+  const store = { settings: () => ({}), injection(id) { return id === 'owner' && enabled ? {
     sessionId: id, filePermission: permission, fileEndpointIds: ['ftp:allowed'], requireFileApproval: approval,
     allowLocalDownload: localDownload,
   } : undefined } }

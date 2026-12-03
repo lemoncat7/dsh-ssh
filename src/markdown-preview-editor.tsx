@@ -8,6 +8,7 @@ import { TableKit } from '@tiptap/extension-table'
 import Image from '@tiptap/extension-image'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
+import { PreviewCodeBlock } from './mermaid-code-block.js'
 
 // Do not silently round-trip embedded HTML or frontmatter through a rich editor.
 export function supportsMarkdownEditing(text: string): boolean {
@@ -27,7 +28,7 @@ export function MarkdownPreviewEditor({ text, editable, onChange, onSave }: {
   useEffect(() => {
     const editor = new Editor({
       element: host.current!,
-      extensions: [StarterKit.configure({ link: { openOnClick: false } }), Markdown, TableKit, Image, TaskList, TaskItem.configure({ nested: true })],
+      extensions: [StarterKit.configure({ link: { openOnClick: false }, codeBlock: false }), PreviewCodeBlock, Markdown, TableKit, Image, TaskList, TaskItem.configure({ nested: true })],
       content: text, contentType: 'markdown', editable,
       editorProps: {
         attributes: { class: 'dsh-ssh-markdown-preview dsh-ssh-markdown-editor', role: 'textbox', 'aria-label': t("markdown-preview-editor.markdownBody"), 'aria-multiline': 'true', spellcheck: 'false' },
@@ -41,7 +42,10 @@ export function MarkdownPreviewEditor({ text, editable, onChange, onSave }: {
     instance.current = editor
     return () => { instance.current = undefined; editor.destroy() }
   }, [])
-  useEffect(() => { instance.current?.setEditable(editable, false) }, [editable])
+  useEffect(() => {
+    instance.current?.setEditable(editable, false)
+    for (const source of host.current?.querySelectorAll<HTMLTextAreaElement>('.dsh-ssh-mermaid-source-editor') ?? []) source.readOnly = !editable
+  }, [editable])
   useEffect(() => {
     instance.current?.view.dom.setAttribute('aria-label', t('markdown-preview-editor.markdownBody'))
   }, [sshLocale])

@@ -42,7 +42,7 @@ import controlSurfacesCss from './control-surfaces.css'
 import remoteWorkspaceCss from './remote-workspace-tree.css'
 import hostWorkbenchCss from './host-workbench.css'
 import {
-  activityEventStreamUrl, api, loadForwards, loadFtpProfiles, loadInjection, loadProfiles, loadProxyEntries, loadVaultEntries, moveProfileToGroup,
+  activityEventStreamUrl, api, initializeTransferPreferences, loadForwards, loadFtpProfiles, loadInjection, loadProfiles, loadProxyEntries, loadVaultEntries, moveProfileToGroup,
   profileAddress,
   type ForwardStatus, type ForwardView, type FtpProfileView,
   saveSessionAccess, type InjectionView, type ProfileView, type ProxyEntryView, type RemoteProjectView, type TerminalOpenedEvent, type VaultEntryView,
@@ -59,6 +59,7 @@ import workbenchPagesCss from './workbench-pages.css'
 import { RemoteWorkspaceTree, type RemoteTarget } from './remote-workspace-tree.js'
 import { emptyAccess, useSessionAccess } from './session-access.js'
 import { subscribeSessionAccess } from './session-access-channel.js'
+import { sessionRemotes } from './session-remotes.js'
 import { VaultPasswordDialog } from './vault-password-dialog.js'
 import { HostSelect } from './host-select.js'
 import { Dialog, Field, PasswordInput, Segment, ServerGlyph, errorMessage } from './ui-components.js'
@@ -88,6 +89,7 @@ interface RemoteController {
 export const inject = ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace']
 
 export function apply(ctx: ClientContext): void {
+  ctx.effect(() => { void initializeTransferPreferences().catch(() => {}); return () => {} }, 'dsh-ssh: shared transfer preferences')
   ctx.inject(['locale'], child => {
     child.effect(() => bindHostLocale(child.get('locale') as HostLocale), 'dsh-ssh: display language')
   })
@@ -271,6 +273,7 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
   const sessionId = props.useSessions((state: SessionListState) => currentSession(state))
   const currentSessionId = sessionId === undefined ? undefined : String(sessionId)
   const [profiles, setProfiles] = useState<ProfileView[]>([])
+  const [ftpProfiles, setFtpProfiles] = useState<FtpProfileView[]>([])
   const [injection, setInjection] = useState<InjectionView | null>(null)
   const sidebarSession = useRef(currentSessionId)
   sidebarSession.current = currentSessionId
@@ -290,9 +293,10 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
     // Independent reads must not waterfall; a previous session must not win
     // a race and overwrite the current session's mount information.
     try {
-      const [next, access] = await Promise.all([loadProfiles(), id === undefined ? Promise.resolve(null) : loadInjection(id)])
+      const [next, ftp, access] = await Promise.all([loadProfiles(), loadFtpProfiles(), id === undefined ? Promise.resolve(null) : loadInjection(id)])
       if (id !== sidebarSession.current || generation !== sidebarGeneration.current) return false
       setProfiles(next)
+      setFtpProfiles(ftp)
       if (accessVersion === sidebarAccessVersion.current) setInjection(access)
       return true
     } catch { return false }
@@ -302,7 +306,7 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
     return () => { sidebarGeneration.current++ }
   }, [currentSessionId, remoteOpen, refreshSidebar])
   useWorkspaceRefresh(refreshSidebar)
-  const availableProfiles = injection === null || injection.sessionId !== currentSessionId ? [] : injection.profileIds.map(profileId => profiles.find(profile => profile.id === profileId)).filter((profile): profile is ProfileView => profile !== undefined)
+  const availableProfiles = currentSessionId === undefined ? [] : sessionRemotes(injection?.sessionId === currentSessionId ? injection : null, profiles, ftpProfiles)
   useEffect(() => {
     if (currentSessionId === undefined || !canSubscribeActivity(currentSessionId, injection)) return
     const source = new EventSource(activityEventStreamUrl(currentSessionId))
@@ -352,7 +356,7 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
           : availableProfiles.slice(0, 6).map(profile => <button type="button" data-ssh-interactive="choice" aria-pressed={activityOpen && props.activityController.selected(currentSessionId) === profile.id} className={`dsh-ssh-sidebar-row${activityOpen && props.activityController.selected(currentSessionId) === profile.id ? ' is-active' : ''}`} key={profile.id} onClick={() => openActivity(profile.id)}>
             <span className="dsh-ssh-status-dot is-injected" aria-hidden="true" />
             <span className="dsh-ssh-sidebar-copy"><strong>{profile.name}</strong><small>{profile.host}</small></span>
-            <span className="dsh-ssh-injected-mark">{t("client.mounted")}</span>
+            <span className="dsh-ssh-injected-mark">{profile.kind === 'ftp' ? profile.protocol === 'ftp' ? 'FTP' : 'FTPS' : t("client.mounted")}</span>
           </button>)}
       {availableProfiles.length > 6 && <button type="button" className="dsh-ssh-sidebar-more" onClick={toggleActivity}>{t("client.another")} {availableProfiles.length - 6}  {t("client.availableHosts")}</button>}
     </div>}
