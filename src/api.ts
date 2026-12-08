@@ -1447,8 +1447,10 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
 
 function sendError(res: ServerResponse, error: unknown): void {
   if (res.headersSent) { res.destroy(); return }
-  const value = error as Error & { status?: number; code?: string }
-  const status = Number.isInteger(value.status) ? value.status! : value instanceof HostKeyRequiredError ? 409 : 500
+  const value = (error !== null && typeof error === 'object' ? error : {}) as Error & { status?: number; code?: string | number }
+  const permissionDenied = value.code === 3 || value.code === '3' || value.code === 'EACCES' || value.code === 'EPERM'
+    || value.code === 550 && /permission denied|access denied|not permitted|not allowed|insufficient.*(?:permission|privilege)|read.only/i.test(value.message ?? '')
+  const status = Number.isInteger(value.status) ? value.status! : value instanceof HostKeyRequiredError ? 409 : permissionDenied ? 403 : 500
   sendJson(res, status, {
     error: value instanceof Error ? value.message : String(error),
     ...value.code === undefined ? {} : { code: value.code },

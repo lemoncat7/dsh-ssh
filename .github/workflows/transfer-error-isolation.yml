@@ -1,0 +1,50 @@
+name: Transfer error isolation
+on:
+  push:
+    paths:
+      - src/endpoint-upload.ts
+      - src/connector.ts
+      - src/remote-tar-download.ts
+      - src/api.ts
+      - src/ftp-adapter.ts
+      - test/transfer-error-isolation.test.mjs
+      - test/*error.fixture.mjs
+      - package.json
+      - package-lock.json
+      - .github/workflows/transfer-error-isolation.yml
+  pull_request:
+    paths:
+      - src/endpoint-upload.ts
+      - src/connector.ts
+      - src/remote-tar-download.ts
+      - src/api.ts
+      - src/ftp-adapter.ts
+      - test/transfer-error-isolation.test.mjs
+      - test/*error.fixture.mjs
+      - package.json
+      - package-lock.json
+      - .github/workflows/transfer-error-isolation.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: transfer-errors-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolation:
+    name: Error isolation on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node --test test/transfer-error-isolation.test.mjs test/session-file-upload.test.mjs test/endpoint-upload-api.test.mjs test/file-transfer-download.test.mjs

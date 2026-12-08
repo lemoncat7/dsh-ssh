@@ -8,6 +8,9 @@ export async function streamRemoteTar(source: RemoteFileSystemSession, tasks: Re
   const archive = createTarPack()
   archive.on('error', () => {})
   const output = pipeline(archive, destination, { signal })
+  // A failed HTTP destination may reject while a remote request is still pending.
+  // Observe it immediately; the original promise is still awaited below.
+  void output.catch(() => {})
   try {
     for (const task of tasks) {
       signal.throwIfAborted()
@@ -35,8 +38,14 @@ async function addFile(archive: ReturnType<typeof createTarPack>, source: Remote
     if (error === null || error === undefined) resolveCommitted()
     else rejectCommitted(error)
   })
-  await source.download(task.sourcePath, entry, signal)
-  await committed
+  entry.on('error', rejectCommitted)
+  const copying = Promise.resolve().then(() => source.download(task.sourcePath, entry, signal)).catch(error => {
+    entry.destroy(error instanceof Error ? error : new Error(String(error)))
+    throw error
+  })
+  // Attach both handlers before starting remote I/O. Permission denial can fail
+  // copying before the TAR entry callback rejects during archive destruction.
+  await Promise.all([copying, committed])
 }
 
 function addDirectory(archive: ReturnType<typeof createTarPack>, value: string): Promise<void> {

@@ -25,14 +25,26 @@ export async function uploadEndpointFile(files: RemoteFileSystems, endpointId: s
         callback(null, chunk)
       } catch (error) { callback(error as Error) }
     } })
+    // Small inputs can finish before FTP replies to STOR. Both pipeline and
+    // basic-ftp may then remove their listeners before teardown destroys meter.
+    // Keep this stream-local guard; stop still rejects the request below.
+    meter.on('error', () => {})
     const controller = new AbortController()
     const transferSignal = AbortSignal.any([signal, controller.signal])
-    const stop = (error: unknown): never => { controller.abort(error); meter.destroy(error as Error); throw error }
-    const outcomes = await Promise.allSettled([
+    let failure: { error: unknown } | undefined
+    const stop = (error: unknown): never => {
+      failure ??= { error }
+      controller.abort(error)
+      meter.destroy(error instanceof Error ? error : new Error(String(error)))
+      throw error
+    }
+    await Promise.allSettled([
       pipeline(source, meter, { signal: transferSignal }).catch(stop),
-      session.upload(staging, meter, false, transferSignal, upload).catch(stop),
+      Promise.resolve().then(() => session.upload(staging!, meter, false, transferSignal, upload)).catch(stop),
     ])
-    for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason
+    // Preserve the initiating permission/transport error, rather than the
+    // AbortError emitted by the other half when stop cancels it.
+    if (failure) throw failure.error
     signal.throwIfAborted(); assertAllowed()
     if (expectedSize !== undefined && size !== expectedSize) throw new Error('上传大小不一致，请重试')
     const saved = await session.stat(staging, signal)

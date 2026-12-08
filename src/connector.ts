@@ -217,7 +217,8 @@ async function connectClient(
     const closed = (): void => {
       finishReject(new Error('SSH connection closed before handshake completed'))
       cleanup()
-      client.off('error', failed)
+      // ssh2 teardown callbacks can still report an error after close.
+      // This client-owned listener is collected with the client; keep it alive.
     }
     signal?.addEventListener('abort', abort, { once: true })
     client.once('ready', ready)
