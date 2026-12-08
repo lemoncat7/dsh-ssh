@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { FileTransferManager } from '../lib/file-transfer-manager.js'
 import { registerSshApi } from '../lib/api.js'
+import { SshStore } from '../lib/store.js'
 
 const { chromium } = await import(process.env.DSH_PLAYWRIGHT_MODULE ?? 'playwright')
 const repo = fileURLToPath(new URL('../', import.meta.url))
@@ -59,6 +60,7 @@ async function until(check) {
   assert.fail('browser test condition did not settle')
 }
 try {
+  const store = await SshStore.open(path.join(temp, 'state.json'), { allowPublicBind: false, defaultCommandTimeoutMs: 30000, maxOutputChars: 32000 })
   manager = new FileTransferManager(files, 1)
   await build({
     stdin: { resolveDir: repo, loader: 'tsx', contents: `
@@ -85,7 +87,7 @@ try {
   })
   const bundle = await fs.readFile(path.join(temp, 'fixture.js'))
   let route
-  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', { files, transfers: manager, fileSessions: { run: async (_pane, id, action) => action(await files.connect(id)) } })
+  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', { store, files, transfers: manager, fileSessions: { run: async (_pane, id, action) => action(await files.connect(id)) } })
   server = createServer((req, res) => {
     if (req.url.startsWith('/ssh-local/')) {
       if (req.method === 'GET' && req.url === '/ssh-local/v1/file-transfer/jobs' && delayList) {

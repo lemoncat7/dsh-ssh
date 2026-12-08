@@ -21,6 +21,7 @@ import {
 import { executeRemoteFileDrop } from './remote-file-drop.js'
 import { FileEntryDeleteDialog } from './file-entry-delete-dialog.js'
 import { sortFileEntries, type FileEntrySortDirection, type FileEntrySortKey } from './file-entry-sort.js'
+import { FileSortColumn as SortColumn } from './file-sort-column.js'
 import { useBorderGlowSurface } from './border-glow.js'
 import { nextTransferTabName, normalizeTransferTabNames } from './file-transfer-tab-names.js'
 
@@ -314,16 +315,6 @@ function FileTransferPane({ pane, endpoints, downloadConcurrency, dragSource, re
     {openedFile !== undefined && <Dialog variant="confirmation" className="dsh-ssh-file-download-dialog" title={openedFile.name} subtitle={openedFile.path} onClose={() => setOpenedFile(undefined)}><div className="dsh-ssh-dialog-actions"><a onClick={trackDownloadClick} className="dsh-ssh-secondary-button" href={fileEndpointDownloadUrl(endpoint.id, openedFile.path, downloadConcurrency)} download><DownloadGlyph /><span>{t("file-transfer-workspace.download")}</span></a></div></Dialog>}
     {deleteTarget !== undefined && <FileEntryDeleteDialog locationName={endpoint.name} locationKind="remote" entries={deleteTarget} onClose={() => setDeleteTarget(undefined)} onDelete={removeSelected} />}
   </section>
-}
-
-function SortColumn({ label, sortKey, current, onSort }: { label: string; sortKey: FileEntrySortKey; current: { key: FileEntrySortKey; direction: FileEntrySortDirection }; onSort(key: FileEntrySortKey): void }): JSX.Element {
-  useSshLocale()
-  const active = current.key === sortKey
-  return <span role="columnheader" aria-sort={active ? (current.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button type="button" onClick={() => onSort(sortKey)}>{label}<SortGlyph active={active} direction={current.direction} /></button></span>
-}
-
-function SortGlyph({ active, direction }: { active: boolean; direction: FileEntrySortDirection }): JSX.Element {
-  return <svg className={active ? 'is-active' : ''} viewBox="0 0 12 12" aria-hidden="true"><path d="m3.5 5 2.5 2.5L8.5 5" transform={direction === 'desc' ? undefined : 'rotate(180 6 6)'} /></svg>
 }
 
 function DownloadGlyph(): JSX.Element {

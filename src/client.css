@@ -2541,6 +2541,12 @@ body[data-ds-dark-theme] :is(
   background: var(--ssh-activity-surface);
   font-size: var(--ssh-type-caption);
 }
+.dsh-ssh-file-sort-column { min-width: 0; }
+.dsh-ssh-file-sort-column > button { appearance: none; display: inline-flex; width: 100%; min-height: 28px; align-items: center; gap: 4px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.dsh-ssh-file-sort-column > button:hover { color: var(--ssh-text); background: var(--ssh-hover); }
+.dsh-ssh-file-sort-column > button:focus-visible { outline: 2px solid var(--ssh-focus-ring); outline-offset: 1px; }
+.dsh-ssh-file-sort-column > button svg { flex: none; width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.dsh-ssh-file-sort-column > button svg.is-active { visibility: visible; }
 .dsh-ssh-sftp-row {
   box-sizing: border-box;
   width: 100%;

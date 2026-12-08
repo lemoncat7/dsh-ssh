@@ -33,6 +33,8 @@ import { MarkdownPreviewEditor, supportsMarkdownEditing } from './markdown-previ
 import { useMarkdownDraft, type SaveMarkdown } from './use-markdown-draft.js'
 import { Dialog } from './ui-components.js'
 import { MarkdownCodeFence } from './mermaid-preview.js'
+import { sortFileEntries, type FileEntrySortKey, type FileEntrySortDirection } from './file-entry-sort.js'
+import { FileSortColumn } from './file-sort-column.js'
 
 
 
@@ -141,7 +143,7 @@ export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, 
 }
 
 function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
-  useSshLocale()
+  const locale = useSshLocale()
   const [expanded, setExpanded] = useState(false)
   const navigationId = useRef(0)
   const tableRef = useRef<HTMLDivElement>(null)
@@ -150,6 +152,13 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dragDepthRef = useRef(0)
   const [directory, setDirectory] = useState<SftpDirectoryView>()
+  const [sort, setSort] = useState<{ key: FileEntrySortKey; direction: FileEntrySortDirection }>(() => readExplorerState(persistenceKey)?.sort ?? { key: 'name', direction: 'asc' })
+  const entries = useMemo(() => sortFileEntries(directory?.entries ?? [], sort.key, sort.direction), [directory?.entries, sort, locale])
+  const changeSort = (key: FileEntrySortKey): void => {
+    scrollTop.current = 0
+    if (tableRef.current) tableRef.current.scrollTop = 0
+    setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
+  }
   const [openedFile, setOpenedFile] = useState<SftpEntryView>()
   const [path, setPath] = useState(initialPath)
   const [loading, setLoading] = useState(true)
@@ -177,14 +186,15 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   const resetPath = persistenceKey === undefined ? initialPath : undefined
   useEffect(() => {
     const saved = readExplorerState(persistenceKey)
+    setSort(saved?.sort ?? { key: 'name', direction: 'asc' })
     void browse(saved?.directory ?? initialPath, false, saved)
     return () => { navigationId.current++ }
   }, [browse, resetPath, persistenceKey])
   useLayoutEffect(() => {
     if (!directory || loading) return
     if (tableRef.current) tableRef.current.scrollTop = scrollTop.current
-    saveExplorerState(persistenceKey, { directory: directory.path, ...(openedFile ? { openedFile } : {}), scrollTop: scrollTop.current })
-  }, [directory, openedFile, loading, persistenceKey])
+    saveExplorerState(persistenceKey, { directory: directory.path, ...(openedFile ? { openedFile } : {}), scrollTop: scrollTop.current, sort })
+  }, [directory, openedFile, loading, persistenceKey, sort])
   useEffect(() => {
     if (followPath === undefined) { lastFollowed.current = undefined; return }
     // Never dismiss a preview/draft, a confirmation, a path being typed, or an upload.
@@ -305,14 +315,14 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
       {pendingOverwrite !== undefined && <div className="dsh-ssh-upload-conflict" role="alert"><span><strong>{t("sftp-client.aFileWithTheSameNameExists")}</strong><small>{pendingOverwrite.file.name}</small></span><span><button type="button" onClick={() => { const pending = pendingOverwrite; setPendingOverwrite(undefined); void uploadFiles(pending.remaining, pending.directory) }}>{t("sftp-client.skip")}</button><button type="button" className="is-primary" disabled={uploading !== undefined} onClick={() => { const pending = pendingOverwrite; void uploadFiles([pending.file, ...pending.remaining], pending.directory, true) }}>{t("sftp-client.overwriteAndUpload")}</button></span></div>}
       {operationMessage && <div className="dsh-ssh-sftp-operation-status" role="status"><span>{operationMessage}</span><button type="button" aria-label={t("sftp-client.dismissNotice")} onClick={() => setOperationMessage(undefined)}><IconCloseOutline16 size={14} /></button></div>}
       {error && <p id={errorId} className="dsh-ssh-directory-error" role="alert">{error}</p>}
-      <div ref={tableRef} className="dsh-ssh-sftp-table dsh-ssh-scroll-surface" aria-busy={loading} onScroll={event => {
+      <div ref={tableRef} className="dsh-ssh-sftp-table dsh-ssh-scroll-surface" role="grid" aria-busy={loading} onScroll={event => {
         scrollTop.current = event.currentTarget.scrollTop
-        if (directory && !loading) saveExplorerState(persistenceKey, { directory: directory.path, scrollTop: scrollTop.current })
+        if (directory && !loading) saveExplorerState(persistenceKey, { directory: directory.path, scrollTop: scrollTop.current, sort })
       }}>
-        <div className="dsh-ssh-sftp-columns"><span>{t("client.name")}</span><span>{t("file-transfer-workspace.size")}</span><span>{t("file-transfer-workspace.modified")}</span><span aria-hidden="true" /></div>
+        <div className="dsh-ssh-sftp-columns" role="row"><FileSortColumn label={t("client.name")} sortKey="name" current={sort} onSort={changeSort} /><FileSortColumn label={t("file-transfer-workspace.size")} sortKey="size" current={sort} onSort={changeSort} /><FileSortColumn label={t("file-transfer-workspace.modified")} sortKey="modifiedAt" current={sort} onSort={changeSort} /><span role="columnheader" aria-label={t("file-transfer-workspace.actions")} /></div>
         {loading && directory === undefined ? <p className="dsh-ssh-sftp-state">{t("sftp-client.readingRemoteDirectory")}</p>
           : directory?.entries.length === 0 ? <p className="dsh-ssh-sftp-state">{t("sftp-client.thisDirectoryIsEmpty")}</p>
-            : directory?.entries.map(entry => {
+            : entries.map(entry => {
               const directoryEntry = isNavigableRemoteEntry(entry)
               const dragOperation = remoteDragSource === undefined || operations === undefined ? undefined : remoteDropOperation(remoteDragSource, { endpointId: operations.endpointId, directory: entry.path })
               const acceptsRemoteDrop = directoryEntry && dragOperation !== 'none' && dragOperation !== 'invalid'
