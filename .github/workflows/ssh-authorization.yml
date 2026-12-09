@@ -1,0 +1,58 @@
+name: SSH authorization modes
+on:
+  push:
+    paths:
+      - src/temporary*.ts
+      - src/chat-authorization.ts
+      - src/authorization-question.ts
+      - src/tool-entry.ts
+      - src/tools.ts
+      - src/store.ts
+      - src/session-defaults.ts
+      - test/chat-authorization.test.mjs
+      - test/temporary-access.test.mjs
+      - test/tool-entry.test.mjs
+      - test/session-inheritance.test.mjs
+      - package.json
+      - package-lock.json
+      - .github/workflows/ssh-authorization.yml
+  pull_request:
+    paths:
+      - src/temporary*.ts
+      - src/chat-authorization.ts
+      - src/authorization-question.ts
+      - src/tool-entry.ts
+      - src/tools.ts
+      - src/store.ts
+      - src/session-defaults.ts
+      - test/chat-authorization.test.mjs
+      - test/temporary-access.test.mjs
+      - test/tool-entry.test.mjs
+      - test/session-inheritance.test.mjs
+      - package.json
+      - package-lock.json
+      - .github/workflows/ssh-authorization.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ssh-authorization-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  modes:
+    name: Authorization modes on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node --test test/chat-authorization.test.mjs test/temporary-access.test.mjs test/tool-entry.test.mjs test/session-inheritance.test.mjs
