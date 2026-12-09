@@ -8,16 +8,18 @@ import {registerSshTools} from '../lib/tools.js'
 import {TemporaryTaskScopes} from '../lib/temporary-task-scopes.js'
 import {humanAuthorizationContext,commandAuthorized,profileIdentity} from '../lib/chat-authorization.js'
 const host={id:'h',name:'开发 VM',host:'127.0.0.1',port:22,username:'test',authType:'agent',proxy:{type:'none'},keepAliveIntervalMs:0,connectTimeoutMs:5000,terminalType:'xterm',tags:[],createdAt:1,updatedAt:1}
-async function fixture(t,workspaceId){
+async function fixture(t,workspaceId,defaults={}){
  const root=await mkdtemp(join(tmpdir(),'ssh-chat-auth-'));t.after(()=>rm(root,{recursive:true,force:true}))
- const path=join(root,'state.json'),settings={allowPublicBind:false,defaultCommandTimeoutMs:1000,maxOutputChars:1000}
+ const path=join(root,'state.json'),settings={allowPublicBind:false,defaultCommandTimeoutMs:1000,maxOutputChars:1000,...defaults}
  const store=await SshStore.open(path,settings,()=>workspaceId);await store.update(s=>s.profiles.push(host))
  const handlers=new Map(),defs=new Map(),registry=new Map(),services=new Map();let events=[],turn=0,connections=0
  const agent={session:{id:'s',header:{cwd:root},snapshotEvents:()=>events}};registry.set('s',agent)
  const ctx={agents:{list:()=>[]},get:name=>name==='agents'?{get:id=>registry.get(id)}:services.get(name),provide:(name,v)=>{services.set(name,v);return()=>{}},on:(name,fn)=>{const set=handlers.get(name)??new Set();set.add(fn);handlers.set(name,set);return()=>set.delete(fn)},tools:{register:d=>{defs.set(d.name,d);return()=>defs.delete(d.name)}}}
  const controller=new AbortController(),exec={agent,signal:controller.signal}
  const emit=async(name,...args)=>{for(const f of handlers.get(name)??[])await f(...args,async()=>({}))}
- const dispose=registerSshTools(ctx,store,{connect:async()=>{connections++;throw Error('network reached')}},{},{activity:()=>[]});t.after(dispose)
+ const terminalOpens=[]
+ const terminals={activity:()=>[],create:async(owner,profileId,cwd)=>{terminalOpens.push({owner,profileId,cwd});return {terminalId:'terminal-fixture',reused:false}}}
+ const dispose=registerSshTools(ctx,store,{connect:async()=>{connections++;throw Error('network reached')}},{},terminals);t.after(dispose)
  const call=async(tool,args={},who=agent)=>JSON.parse(await defs.get('ssh').execute({action:'call',tool,arguments:args},{...exec,agent:who}))
  const input=async(text,actor='owner',transport='legacy-channel')=>{
   turn++;const id='message-'+turn
@@ -29,7 +31,7 @@ async function fixture(t,workspaceId){
  const request=()=>call('ssh_request_temporary_access',{target:'h',task:'检查磁盘'})
  const end=async()=>emit('session/event',agent.session,{type:'turn/end',data:{turn,reason:{kind:'completed'}}})
  const notice=(kind,text)=>events.push({type:'user/message',data:{id:'notice-'+events.length,source:{kind},content:[{type:'text',text}]}})
- return {store,path,settings,agent,registry,ctx,defs,handlers,services,input,notice,request,call,emit,end,connections:()=>connections,controller}
+ return {store,path,settings,agent,registry,ctx,defs,handlers,services,input,notice,request,call,emit,end,connections:()=>connections,terminalOpens,controller}
 }
 test('catalog, clock and model-switch notices preserve the pending request and accept the first human 1',async t=>{
  const f=await fixture(t);await f.input('连接开发 VM')
@@ -219,4 +221,70 @@ test('unmounting an approved parent immediately revokes its inherited child comm
  await assert.rejects(f.call('ssh_temporary_exec',{profileId:'h',command:'diag'},child),/network reached/)
  await f.store.update(s=>{s.injections[0].profileIds=[]})
  await assert.rejects(f.call('ssh_temporary_exec',{profileId:'h',command:'diag'},child),/没有有效/)
+})
+
+test('native mounting follows terminal defaults, returns the terminal tool and never falls back to command execution',async t=>{
+ for(const transport of ['web','channel']){
+  const f=await fixture(t,undefined,{defaultSessionPermission:'terminal'});let asked=0
+  f.services.set('userQuestions',{ask:async request=>{asked++;return {answers:[{id:request.questions[0].id,selected:['挂载到当前会话']}]}}})
+  await f.input('检查磁盘','owner',transport)
+  const result=await f.request()
+  assert.equal(f.store.injection('s').permission,'terminal')
+  assert.equal(result.permission,'terminal');assert.equal(result.tool,'ssh_terminal_open')
+  assert.equal((await f.call(result.tool,{profileId:'h'})).terminalId,'terminal-fixture')
+  assert.deepEqual(f.terminalOpens,[{owner:'s',profileId:'h',cwd:'~'}])
+  await assert.rejects(f.call('ssh_exec',{profileId:'h',command:'diag'}),/permission mode/)
+  await assert.rejects(f.call('ssh_temporary_exec',{profileId:'h',command:'diag'}),/ssh_terminal_open/)
+  const reused=await f.request();assert.equal(reused.authorization,'existing-scope');assert.equal(reused.tool,'ssh_terminal_open')
+  assert.equal(asked,1);assert.equal(f.connections(),0)
+ }
+})
+
+test('message mounting preserves the explicit session mode over opposite defaults',async t=>{
+ for(const permission of ['terminal','exec']){
+  const f=await fixture(t,undefined,{defaultSessionPermission:permission==='terminal'?'exec':'terminal'})
+  const existing={...f.store.sessionAccess('s'),permission}
+  await f.store.update(s=>s.injections.push(existing))
+  await f.input('检查磁盘','owner','anywhere');assert.equal((await f.request()).granted,false)
+  await f.end();await f.input('1','owner','anywhere')
+  const result=await f.request();assert.equal(f.store.injection('s').permission,permission)
+  assert.equal(result.permission,permission);assert.equal(result.tool,permission==='terminal'?'ssh_terminal_open':'ssh_exec')
+  assert.equal((await SshStore.open(f.path,f.settings)).injection('s').permission,permission)
+  assert.equal(f.connections(),0)
+ }
+})
+
+test('mount advice and execution checks use live mode changes, including a change while confirmation is open',async t=>{
+ const f=await fixture(t)
+ f.services.set('userQuestions',{ask:async request=>{
+  await f.store.update(s=>{s.settings.defaultSessionPermission='terminal'})
+  return {answers:[{id:request.questions[0].id,selected:['挂载到当前会话']}]}
+ }})
+ await f.input('检查磁盘','owner','web');assert.equal((await f.request()).tool,'ssh_terminal_open')
+ await f.store.update(s=>{s.injections[0].permission='exec'})
+ assert.equal((await f.request()).tool,'ssh_exec')
+ await f.store.update(s=>{s.injections[0].permission='terminal'})
+ assert.equal((await f.request()).tool,'ssh_terminal_open')
+ await assert.rejects(f.call('ssh_temporary_exec',{profileId:'h',command:'diag'}),/ssh_terminal_open/)
+ assert.equal(f.connections(),0)
+})
+
+test('a genuine temporary task on an unmounted host keeps its explicit one-task execution path',async t=>{
+ const f=await fixture(t,undefined,{defaultSessionPermission:'terminal'})
+ await f.input('检查磁盘','owner','anywhere');await f.request();await f.end();await f.input('2','owner','anywhere')
+ const result=await f.request();assert.equal(result.mode,'temporary');assert.equal(result.tool,'ssh_temporary_exec')
+ assert.equal(f.store.injection('s'),undefined)
+ await assert.rejects(f.call(result.tool,{profileId:'h',command:'diag'}),/network reached/)
+ assert.equal(f.connections(),1)
+})
+
+test('confirming an existing terminal host preserves its configured directory for the normal terminal tool',async t=>{
+ const f=await fixture(t)
+ const existing={...f.store.sessionAccess('s'),profileIds:['h'],permission:'terminal',workingDirectories:{h:'/srv/app'}}
+ await f.store.update(s=>s.injections.push(existing))
+ await f.input('挂载 开发 VM')
+ const result=await f.request();assert.equal(result.tool,'ssh_terminal_open')
+ await f.call(result.tool,{profileId:'h'})
+ assert.deepEqual(f.terminalOpens,[{owner:'s',profileId:'h',cwd:'/srv/app'}])
+ assert.equal(f.connections(),0)
 })

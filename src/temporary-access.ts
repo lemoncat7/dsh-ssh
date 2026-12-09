@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { SshProfile } from './domain.js'
+import type { SessionInjection, SshProfile } from './domain.js'
 import type { SshStore } from './store.js'
 import type { SshConnector } from './connector.js'
 import { executeSshCommand } from './exec.js'
@@ -22,6 +22,18 @@ export function resolveTemporaryHost(profiles: SshProfile[], target: string): Ss
   if (matches.length === 0) throw new Error('未找到已保存的 SSH 主机，请检查名称或完整 IP。')
   if (matches.length !== 1) throw new Error('主机标识不唯一，请指定完整 IP 或唯一主机名。')
   return matches[0]!
+}
+
+/** A confirmed mount uses the effective session mode, including explicit overrides. */
+function mountedExecution(access: SessionInjection | undefined) {
+  const terminal = access?.permission === 'terminal'
+  return {
+    permission: terminal ? 'terminal' : 'exec',
+    tool: terminal ? 'ssh_terminal_open' : 'ssh_exec',
+    instruction: terminal
+      ? '主机已挂载，当前会话配置为终端控制。通过 ssh 入口 describe/call ssh_terminal_open，再用 ssh_terminal_send/read；保留返回的 terminalId。不要改用 ssh_exec 或依赖挂载授权调用 ssh_temporary_exec，也不要重复申请授权。'
+      : '主机已挂载，当前会话配置为单次命令。通过 ssh 入口 describe/call ssh_exec；工作目录沿用会话配置，不需要重复申请授权。',
+  }
 }
 
 export function registerTemporaryAccess(ctx: Context, store: SshStore, connector: SshConnector, register: RegisterOperation = tool => ctx.tools.register(tool)): () => void {
@@ -112,7 +124,7 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       }
       const mounted=commandAuthorized(access(id),profile)
       const inherited=scopes.signal(id,current.turn,profile)||tasks.signal(id,profile)
-      if(target?tasks.granted(target,profile,id):mounted||inherited||current.grants.get(profile.id)===identity)return JSON.stringify({granted:true,mode:!target&&mounted?'mount':'temporary',profileId:profile.id,...(target?{taskId:target.taskId,companion:target.companionName}:{}),authorization:'existing-scope',tool:'ssh_temporary_exec'})
+      if(target?tasks.granted(target,profile,id):mounted||inherited||current.grants.get(profile.id)===identity)return JSON.stringify({granted:true,mode:!target&&mounted?'mount':'temporary',profileId:profile.id,...(target?{taskId:target.taskId,companion:target.companionName}:{}),authorization:'existing-scope',...(!target&&mounted?mountedExecution(access(id)):{tool:'ssh_temporary_exec'})})
       for (const [key, item] of pending) if (item.expiresAt <= Date.now()) pending.delete(key)
       const human=humanAuthorizationContext(exec.agent.session.snapshotEvents(),current.turn)
       const key=id+':'+(human?.actor??'unknown'),previous=pending.get(key)
@@ -154,12 +166,12 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       }else if(!target){scopes.grant(id,current.turn,profile);current.grants.set(profile.id,identity)}
       if(target)tasks.grant(target,profile,id)
       pending.delete(key)
-      return JSON.stringify({granted:true,mode:choice,authorization:nativeConfirmed?'native-user-choice':reply?'human-confirmed-request':'current-human-message',profileId:profile.id,name:profile.name,host:profile.host,...(target?{taskId:target.taskId,companion:target.companionName}:{}),expires:choice==='mount'?'until-session-unmount':target?'one-task-execution-max-60-minutes':'current-work-and-native-children-max-60-minutes',tool:'ssh_temporary_exec'})
+      return JSON.stringify({granted:true,mode:choice,authorization:nativeConfirmed?'native-user-choice':reply?'human-confirmed-request':'current-human-message',profileId:profile.id,name:profile.name,host:profile.host,...(target?{taskId:target.taskId,companion:target.companionName}:{}),expires:choice==='mount'?'until-session-unmount':target?'one-task-execution-max-60-minutes':'current-work-and-native-children-max-60-minutes',...(choice==='mount'&&!target?mountedExecution(access(id)):{tool:'ssh_temporary_exec'})})
     },
   })))
   disposers.push(register(defineTool({
     name: 'ssh_temporary_exec',
-    description: 'Execute a command with verified chat authorization, a previously mounted host authorization, or an inherited task lease. Do not ask again while that scope is valid. Use cwd for the working directory. Expired grants must be authorized again; never assume another session shares access.',
+    description: 'Execute a command with a verified temporary task authorization or inherited task lease. A confirmed exec-mode mount may also reuse its authorization; terminal-mode mounted access alone never permits this operation: use ssh_terminal_open and ssh_terminal_send/read instead. Do not ask again while that scope is valid. Use cwd for the working directory. Expired grants must be authorized again; never assume another session shares access.',
     parameters: { profileId: { type: 'string', required: true }, command: { type: 'string', required: true }, cwd: { type: 'string' }, timeoutMs: { type: 'integer' } },
     output,
     isConcurrencySafe: () => false,
@@ -168,12 +180,15 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       const current = exec.agent ? turns.get(exec.agent.session.id) : undefined
       const profile = typeof args.profileId === 'string' ? store.profile(args.profileId) : undefined
       const taskSignal = exec.agent && profile && current ? tasks.signal(exec.agent.session.id, profile) ?? scopes.signal(exec.agent.session.id,current.turn,profile) : undefined
-      const mounted=exec.agent&&profile&&commandAuthorized(access(exec.agent.session.id),profile)
+      const mountedAccess=exec.agent?access(exec.agent.session.id):undefined
+      const mounted=profile&&commandAuthorized(mountedAccess,profile)
       if (!current || current.signal.aborted || exec.signal.aborted || !profile || (current.grants.get(profile.id) !== fingerprint(profile) && !taskSignal && !mounted)) throw new Error('没有有效的本轮或本任务临时授权，请先通过 ssh_request_temporary_access 核验用户授意。')
+      const temporary=current.grants.get(profile.id)===fingerprint(profile)||taskSignal
+      if(!temporary&&mounted&&mountedAccess?.permission==='terminal')throw new Error('该主机已挂载，当前会话配置为终端控制。请通过 ssh_terminal_open 和 ssh_terminal_send/read 执行；挂载授权不能用于 ssh_temporary_exec，无需再次申请授权。')
       if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 100000) throw new Error('无效命令。')
       const settings = store.settings(), timeout = args.timeoutMs ?? settings.defaultCommandTimeoutMs
       if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1000 || timeout > 300000) throw new Error('timeoutMs 必须为 1000–300000。')
-      return JSON.stringify(await executeSshCommand(connector, profile.id, args.command, timeout, settings.maxOutputChars, AbortSignal.any([exec.signal, current.signal, ...(taskSignal ? [taskSignal] : [])]), normalizeRemoteDirectory(args.cwd ?? '~'),profile.rawCommand===true))
+      return JSON.stringify(await executeSshCommand(connector, profile.id, args.command, timeout, settings.maxOutputChars, AbortSignal.any([exec.signal, current.signal, ...(taskSignal ? [taskSignal] : [])]), normalizeRemoteDirectory(args.cwd ?? (mounted?mountedAccess?.workingDirectories?.[profile.id]:undefined) ?? '~'),profile.rawCommand===true))
     },
   })))
   return () => { turns.clear(); pending.clear(); tasks.clear();scopes.clear(); for (const dispose of disposers.reverse()) dispose() }
