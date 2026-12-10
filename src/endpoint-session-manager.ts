@@ -3,6 +3,7 @@ import { RemoteFileSystems } from './remote-file-systems.js'
 
 interface SessionEntry {
   endpointId: string
+  revision: string
   session: RemoteFileSystemSession | undefined
   queue: Promise<unknown>
   lastUsedAt: number
@@ -21,15 +22,24 @@ export class EndpointSessionManager {
   }
 
   run<T>(paneId: string, endpointId: string, operation: (session: RemoteFileSystemSession) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.closed) throw Object.assign(new Error('file browsing service is closed'), { status: 503 })
     validatePaneId(paneId)
+    return this.enqueue(paneId, endpointId, '', operation, signal)
+  }
+
+  runActivity<T>(sessionId: string, endpointId: string, revision: string, operation: (session: RemoteFileSystemSession) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    // Chat-scoped browsers cannot collide with a caller-supplied pane id.
+    return this.enqueue(JSON.stringify([sessionId, endpointId]), endpointId, revision, operation, signal)
+  }
+
+  private enqueue<T>(paneId: string, endpointId: string, revision: string, operation: (session: RemoteFileSystemSession) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.closed) throw Object.assign(new Error('file browsing service is closed'), { status: 503 })
     let entry = this.entries.get(paneId)
-    if (entry === undefined || entry.endpointId !== endpointId) {
+    if (entry === undefined || entry.endpointId !== endpointId || entry.revision !== revision) {
       if (entry !== undefined) {
         const stale = entry
         void stale.queue.catch(() => undefined).finally(() => stale.session?.close())
       }
-      entry = { endpointId, session: undefined, queue: Promise.resolve(), lastUsedAt: Date.now(), active: false }
+      entry = { endpointId, revision, session: undefined, queue: Promise.resolve(), lastUsedAt: Date.now(), active: false }
       this.entries.set(paneId, entry)
     }
     const target = entry
@@ -37,9 +47,13 @@ export class EndpointSessionManager {
       if (this.closed) throw Object.assign(new Error('file browsing service is closed'), { status: 503 })
       signal?.throwIfAborted()
       target.active = true
-      if (target.session === undefined) target.session = await this.files.connect(endpointId, signal)
-      try { return await operation(target.session) }
-      catch (error) { target.session.close(); target.session = undefined; throw error }
+      try {
+        if (target.session?.isClosed?.()) { target.session.close(); target.session = undefined }
+        target.session ??= await this.files.connect(endpointId, signal)
+        if (this.closed) throw Object.assign(new Error('file browsing service is closed'), { status: 503 })
+        return await operation(target.session)
+      }
+      catch (error) { target.session?.close(); target.session = undefined; throw error }
       finally { target.active = false; target.lastUsedAt = Date.now() }
     })
     target.queue = task

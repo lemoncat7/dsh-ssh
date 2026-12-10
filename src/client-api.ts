@@ -90,7 +90,7 @@ export interface ActivityTerminalView {
   status: { kind: 'running' } | { kind: 'exited'; exitCode: number | null; signal: string | null }
   scrollback?: string; commands?: ActivityCommandView[]
 }
-export interface ActivityView { injection: InjectionView | null; profiles: ActivityProfileView[]; terminals: ActivityTerminalView[] }
+export interface ActivityView { injection: InjectionView | null; profiles: ActivityProfileView[]; terminals: ActivityTerminalView[]; browsingRevision?: string }
 export interface TerminalOpenedEvent { type: 'terminal-opened'; sessionId: string; terminalId: string; profileId: string; createdAt: number }
 export interface SftpEntryView { name: string; path: string; kind: 'directory' | 'file' | 'symlink' | 'other'; navigable?: boolean; size: number; modifiedAt: number; modifiedAtText?: string }
 export interface SftpDirectoryView { path: string; parent: string | null; entries: SftpEntryView[] }

@@ -12,6 +12,23 @@ export type SessionWorkspaceResolver = (sessionId: string) => string | undefined
 export class SshStore {
   private revision = randomBytes(16).toString('hex')
   workspaceRevision(): string { return this.revision }
+  private lastBrowsingCheck = ''
+  private endpointConfig = ''
+  private endpointVersion = ''
+
+  /** Stable across chat and directory changes; scoped to this server process. */
+  browsingRevision(credentialRevision: number): string {
+    if (this.lastBrowsingCheck !== this.revision) {
+      const state = this.state
+      const config = JSON.stringify([state.profiles, state.ftpProfiles, state.credentialEntries, state.proxyEntries, state.groupProxies, state.settings.defaultConnectTimeoutMs])
+      if (config !== this.endpointConfig) {
+        this.endpointConfig = config
+        this.endpointVersion = randomBytes(16).toString('hex')
+      }
+      this.lastBrowsingCheck = this.revision
+    }
+    return `${this.endpointVersion}-${credentialRevision}`
+  }
   private readonly revisionListeners = new Set<(revision: string) => void>()
   markWorkspaceChanged(): void {
     this.revision = randomBytes(16).toString('hex')

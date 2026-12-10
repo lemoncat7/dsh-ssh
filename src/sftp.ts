@@ -58,14 +58,22 @@ export async function openSftpFileSystemSession(
   signal?.throwIfAborted()
   const connection = await connector.connect(profileId, signal)
   let closed = false
+  let session: ReusableSftpSession | undefined
+  const failure = new AbortController()
+  const opening = signal ? AbortSignal.any([signal, failure.signal]) : failure.signal
   const abort = (): void => { if (!closed) { closed = true; connection.close() } }
   signal?.addEventListener('abort', abort, { once: true })
   try {
     signal?.throwIfAborted()
-    const sftp = await openSftp(connection.client, signal)
-    const home = await realpath(sftp, '.', signal)
-    signal?.throwIfAborted()
-    return new ReusableSftpSession(endpoint, connection, sftp, home)
+    const sftp = await openSftp(connection.client, opening, error => {
+      failure.abort(error)
+      if (session) session.close()
+      else abort()
+    })
+    const home = await realpath(sftp, '.', opening)
+    opening.throwIfAborted()
+    session = new ReusableSftpSession(endpoint, connection, sftp, home)
+    return session
   } catch (error) {
     abort()
     throw error
@@ -159,6 +167,11 @@ class ReusableSftpSession implements RemoteFileSystemSession {
       const target = expandHome(requestedPath.trim(), this.home).replaceAll('\\', '/')
       await removeSftpEntry(this.sftp, target, recursive, signal, { entries: 0 })
     }, signal)
+  }
+
+  isClosed(): boolean {
+    // ssh2 sets readable to false on remote EOF, even if no request is pending.
+    return this.closed || ('readable' in this.sftp && this.sftp.readable === false)
   }
 
   close(): void {
@@ -421,14 +434,19 @@ async function removeSftpEntry(sftp: SFTPWrapper, value: string, recursive: bool
   await rmdirSftp(sftp, value)
 }
 
-function openSftp(client: import('ssh2').Client, signal?: AbortSignal): Promise<SFTPWrapper> {
+function openSftp(client: import('ssh2').Client, signal?: AbortSignal, onChannelError: (error: Error) => void = () => {}): Promise<SFTPWrapper> {
   return new Promise((resolve, reject) => {
     const abort = (): void => reject(signal?.reason instanceof Error ? signal.reason : new Error('SFTP request was aborted'))
     signal?.addEventListener('abort', abort, { once: true })
     client.sftp((error, channel) => {
       signal?.removeEventListener('abort', abort)
       if (error) reject(error)
-      else resolve(channel)
+      else {
+        // ssh2 removes its error listener at ready, before handing over the channel.
+        // Pending requests also receive their own callbacks on a channel failure.
+        channel.on?.('error', onChannelError)
+        resolve(channel)
+      }
     })
   })
 }

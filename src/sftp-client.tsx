@@ -23,7 +23,7 @@ import { REMOTE_FILES_DRAG_TYPE, isNavigableRemoteEntry, parseRemoteFilesDragPay
 import { executeRemoteFileDrop } from './remote-file-drop.js'
 import { FileEntryDeleteDialog } from './file-entry-delete-dialog.js'
 import { explorerInputPath } from './explorer-path.js'
-import { explorerStateKey, readExplorerState, saveExplorerState, type ExplorerState } from './explorer-state.js'
+import { explorerStateKey, forgetRemoteListing, readExplorerState, recentRemoteListing, rememberRemoteListing, remoteExplorerKey, saveExplorerState, type ExplorerState } from './explorer-state.js'
 import { FileNameTooltip } from './file-name-tooltip.js'
 import { NativeDirectoryButton } from './native-directory-button.js'
 import { useFilePreview } from './use-file-preview.js'
@@ -42,6 +42,7 @@ interface SftpExplorerProps {
   downloadAllowed?: boolean
   allowOverwrite?: boolean
   persistenceKey?: string
+  retainListing?: boolean
   nativeSessionId?: string
   initialPath: string
   followPath?: string | undefined
@@ -88,7 +89,7 @@ export function LocalWorkspaceBrowser({ sessionId }: { sessionId: string }): JSX
   return <SftpExplorer key={sessionId} persistenceKey={explorerStateKey(sessionId)} nativeSessionId={sessionId} initialPath="" loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} deletion={{ locationName: t("sftp-client.localSession"), locationKind: 'local', remove }} />
 }
 
-export function ActivitySftpBrowser({ sessionId, profile, profiles, onProfile, onSaved }: { sessionId: string; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; onSaved(): Promise<void> }): JSX.Element {
+export function ActivitySftpBrowser({ sessionId, profile, profiles, browsingRevision, onProfile, onSaved }: { sessionId: string; browsingRevision?: string | undefined; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; onSaved(): Promise<void> }): JSX.Element {
   useSshLocale()
   const saveMarkdown = useCallback((input: MarkdownSaveInput) => saveActivityMarkdown(sessionId, profile.id, input), [sessionId, profile.id])
   const loadPathEntry = useCallback((path: string, signal?: AbortSignal) => loadSftpPathEntry(sessionId, profile.id, path, signal), [sessionId, profile.id])
@@ -108,10 +109,11 @@ export function ActivitySftpBrowser({ sessionId, profile, profiles, onProfile, o
     <span className="dsh-ssh-host-monogram">{profile.name.slice(0, 1).toUpperCase()}</span>
     <label><span className="sr-only">{t("sftp-client.selectRemoteHost")}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select><small>{profile.username}@{profile.host}:{profile.port}</small></label>
   </div>
-  return <SftpExplorer key={`${sessionId}:${profile.id}`} persistenceKey={explorerStateKey(sessionId, profile.id)} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} operations={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
+  const key = remoteExplorerKey(sessionId, profile, browsingRevision)
+  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} operations={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
 }
 
-export function ActivityFtpBrowser({ sessionId, profile, profiles, onProfile, canTransfer }: { sessionId: string; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; canTransfer: boolean }): JSX.Element {
+export function ActivityFtpBrowser({ sessionId, profile, profiles, browsingRevision, onProfile, canTransfer }: { sessionId: string; browsingRevision?: string | undefined; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; canTransfer: boolean }): JSX.Element {
   useSshLocale()
   const endpointId = profile.endpointId ?? profile.id
   const paneId = safePaneId(`activity-ftp-${sessionId}-${profile.id}`)
@@ -121,7 +123,8 @@ export function ActivityFtpBrowser({ sessionId, profile, profiles, onProfile, ca
   const fileUrl = useCallback((path: string, inline = false) => activityFileUrl(sessionId, endpointId, paneId, path, inline), [sessionId, endpointId, paneId])
   const uploadFile = useCallback((directory: string, file: File) => uploadActivityFtpFile(sessionId, endpointId, directory, file), [sessionId, endpointId])
   const header = <div className="dsh-ssh-sftp-hostbar"><span className="dsh-ssh-host-monogram">{profile.name.slice(0, 1).toUpperCase()}</span><label><span className="sr-only">{t('sftp-client.selectRemoteHost')}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}{item.kind === 'ftp' ? ` · ${item.protocol === 'ftp' ? 'FTP' : 'FTPS'}` : ''}</option>)}</select><small>{profile.protocol === 'ftp' ? 'FTP' : 'FTPS'} · {profile.username}@{profile.host}:{profile.port}</small></label></div>
-  return <SftpExplorer key={`${sessionId}:${endpointId}`} persistenceKey={explorerStateKey(sessionId, endpointId)} initialPath={profile.cwd} header={header} loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile } : {}} />
+  const key = remoteExplorerKey(sessionId, profile, browsingRevision)
+  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} header={header} loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile } : {}} />
 }
 
 export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, embedded = false, terminalPath, paneKey, initialFollow = true }: { paneKey?: string; initialFollow?: boolean; profile: ProfileView; initialPath?: string; onEdit?(): void; onDelete?(): void; embedded?: boolean; terminalPath?: string | undefined }): JSX.Element {
@@ -142,7 +145,7 @@ export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, 
   </div>
 }
 
-function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
+function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
   const locale = useSshLocale()
   const [expanded, setExpanded] = useState(false)
   const navigationId = useRef(0)
@@ -171,25 +174,41 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   const [operationMessage, setOperationMessage] = useState<string>()
   const [error, setError] = useState<string>()
   const lastFollowed = useRef<string>()
+  const listingKey = retainListing ? persistenceKey : undefined
+  const mounted = useRef(false)
   const browse = useCallback(async (target: string, persist: boolean, restore?: ExplorerState, fromFollow = false) => {
+    forgetRemoteListing(listingKey)
+    if (!mounted.current) return
     const request = ++navigationId.current
     setLoading(true); setError(undefined); setOpenedFile(undefined); setPendingOverwrite(undefined)
     try {
       const next = await loadDirectory(target, persist)
       if (request !== navigationId.current) return
+      if (listingKey !== undefined) rememberRemoteListing(listingKey, next)
       scrollTop.current = restore?.scrollTop ?? 0
       setDirectory(next); setPath(next.path); setOpenedFile(restore?.openedFile)
     } catch (reason) { if (request === navigationId.current) setError(fromFollow ? t('sftp-client.followUnavailable', [target, errorMessage(reason)]) : errorMessage(reason)) } finally { if (request === navigationId.current) setLoading(false) }
-  }, [loadDirectory])
+  }, [listingKey, loadDirectory])
   // A session's working directory may change while a browse request is in
   // flight. It is a default, not a command to reset this remembered browser.
   const resetPath = persistenceKey === undefined ? initialPath : undefined
   useEffect(() => {
+    mounted.current = true
     const saved = readExplorerState(persistenceKey)
     setSort(saved?.sort ?? { key: 'name', direction: 'asc' })
-    void browse(saved?.directory ?? initialPath, false, saved)
-    return () => { navigationId.current++ }
-  }, [browse, resetPath, persistenceKey])
+    const target = saved?.directory ?? initialPath
+    const recent = recentRemoteListing(listingKey, target)
+    if (recent) {
+      scrollTop.current = saved?.scrollTop ?? 0
+      setDirectory(recent)
+      setPath(recent.path)
+      setOpenedFile(saved?.openedFile)
+      setLoading(false)
+    } else {
+      void browse(target, false, saved)
+    }
+    return () => { mounted.current = false; navigationId.current++ }
+  }, [browse, resetPath, persistenceKey, listingKey])
   useLayoutEffect(() => {
     if (!directory || loading) return
     if (tableRef.current) tableRef.current.scrollTop = scrollTop.current
@@ -224,6 +243,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   }
   const uploadFiles = async (files: File[], targetDirectory = directory?.path, overwriteFirst = false): Promise<void> => {
     if (uploadFile === undefined || targetDirectory === undefined || files.length === 0) return
+    forgetRemoteListing(listingKey)
     setPendingOverwrite(undefined); setError(undefined)
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index]!
@@ -295,6 +315,7 @@ function SftpExplorer({ persistenceKey, initialPath, followPath, followControl, 
   }
   const removeEntry = async (): Promise<void> => {
     if (deletion === undefined || directory === undefined || deleteTarget === undefined) return
+    forgetRemoteListing(listingKey)
     await deletion.remove(directory.path, [deleteTarget.path])
     await browse(directory.path, false)
   }

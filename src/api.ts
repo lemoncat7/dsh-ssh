@@ -37,7 +37,7 @@ import { RemoteFileSystems } from './remote-file-systems.js'
 import { FileTransferManager, type TransferConflictPolicy } from './file-transfer-manager.js'
 import { EndpointSessionManager } from './endpoint-session-manager.js'
 import { deleteRemoteEntries, moveRemoteEntries } from './remote-entry-operations.js'
-import { remoteName } from './remote-files.js'
+import { remoteName, type RemoteFileSystemSession } from './remote-files.js'
 import { openSessionDirectory, type NativeDirectoryController } from './native-directory.js'
 import { scanRemoteTree } from './remote-tree-scan.js'
 import { streamRemoteTar } from './remote-tar-download.js'
@@ -255,14 +255,18 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       if ((segments[1] === 'upload' || segments[1] === 'download' && url.searchParams.get('inline') !== '1') && !canTransferFiles(access, endpointId)) throw httpError(403, '当前会话仅允许浏览此文件连接，请先开启传输权限')
     }
     authorize()
-    if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
+    const readPane = <T>(read: (session: RemoteFileSystemSession) => Promise<T>, signal?: AbortSignal): Promise<T> => {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
+      if (scopedSession !== null) return readActivityFile(runtime, scopedSession, endpointId, authorize, read, signal)
+      return runtime.fileSessions.run(paneId, endpointId, read, signal)
+    }
+    if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
       const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
       const controller = new AbortController()
       const abort = (): void => { if (!res.writableEnded) controller.abort() }
       res.once('close', abort)
-      try { return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await readRemoteFilePreview(session, path, controller.signal); authorize(); return result }, controller.signal)) }
+      try { return sendJson(res, 200, await readPane(session => readRemoteFilePreview(session, path, controller.signal), controller.signal)) }
       finally { res.off('close', abort) }
     }
     if (method === 'PUT' && segments[1] === 'upload' && segments.length === 2) {
@@ -274,16 +278,12 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
         uploadEndpointFile(runtime.files, endpointId, directory, name, req, signal, length, authorize, options))
     }
     if (method === 'GET' && segments[1] === 'stat' && segments.length === 2) {
-      const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
-      const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
       const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
-      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await session.stat(path); authorize(); return result }))
+      return sendJson(res, 200, await readPane(session => session.stat(path)))
     }
     if (method === 'GET' && segments[1] === 'endpoints' && segments.length === 2) return sendJson(res, 200, runtime.files.endpoints())
     if (method === 'GET' && segments[1] === 'directory' && segments.length === 2) {
-      const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
-      const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
-      return sendJson(res, 200, await runtime.fileSessions.run(paneId, endpointId, async session => { authorize(); const result = await session.list(url.searchParams.get('path') ?? session.endpoint.initialPath); authorize(); return result }))
+      return sendJson(res, 200, await readPane(session => session.list(url.searchParams.get('path') ?? session.endpoint.initialPath)))
     }
     if (method === 'GET' && segments[1] === 'download' && segments.length === 2) {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
@@ -835,11 +835,17 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       if (cwd === undefined) throw httpError(404, '当前会话没有可用的工作目录')
       return sendJson(res, 200, await statLocalWorkspacePath(cwd, requireRawText(url.searchParams.get('path'), 'path', 4096)))
     }
-    if (method === 'GET' && segments[1] === 'stat' && segments.length === 2) {
+    if (method === 'GET' && segments.length === 2 && ['files', 'stat', 'file'].includes(segments[1]!)) {
       if (!sessionId) throw httpError(400, 'sessionId is required')
       const profileId = requireText(url.searchParams.get('profileId'), 'profileId', 100)
-      requireActivityProfile(runtime.store, sessionId, profileId)
-      return sendJson(res, 200, await statSftpPath(runtime.connector, profileId, requireRawText(url.searchParams.get('path'), 'path', 4096)))
+      const authorize = () => requireActivityProfile(runtime.store, sessionId, profileId)
+      const result = await readActivityFile(runtime, sessionId, `sftp:${profileId}`, authorize, async (session, access) => {
+        const path = url.searchParams.get('path')
+        if (segments[1] === 'files') return session.list(path ?? access.workingDirectories[profileId] ?? '~')
+        const requested = requireRawText(path, 'path', 4096)
+        return segments[1] === 'stat' ? session.stat(requested) : readRemoteFilePreview(session, requested)
+      })
+      return sendJson(res, 200, result)
     }
     if (method === 'GET' && segments[1] === 'local-directory' && segments.length === 2) {
       if (!sessionId) throw httpError(400, 'sessionId is required')
@@ -891,6 +897,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       const profiles = sessionRemotes(injection, runtime.store.profiles(), runtime.store.ftpProfiles(), runtime.store.remoteProjects())
       return sendJson(res, 200, {
         injection: injection ?? null,
+        browsingRevision: runtime.store.browsingRevision(runtime.credentials.revision()),
         profiles,
         terminals: injection?.permission === 'terminal' ? runtime.aiTerminals.activity(sessionId, url.searchParams.get('detail') === '1') : [],
       })
@@ -908,20 +915,6 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       const profileId = requireText(body.profileId, 'profileId', 100)
       const cwd = requireRawText(body.cwd, 'cwd', 4096)
       return sendJson(res, 200, { cwd: await setSessionDirectory(runtime.store, runtime.connector, targetSessionId, profileId, cwd) })
-    }
-    if (method === 'GET' && segments[1] === 'files' && segments.length === 2) {
-      if (!sessionId) throw httpError(400, 'sessionId is required')
-      const profileId = requireText(url.searchParams.get('profileId'), 'profileId', 100)
-      const injection = requireActivityProfile(runtime.store, sessionId, profileId)
-      const requestedPath = url.searchParams.get('path') ?? injection.workingDirectories[profileId] ?? '~'
-      return sendJson(res, 200, await listSftpDirectory(runtime.connector, profileId, requestedPath))
-    }
-    if (method === 'GET' && segments[1] === 'file' && segments.length === 2) {
-      if (!sessionId) throw httpError(400, 'sessionId is required')
-      const profileId = requireText(url.searchParams.get('profileId'), 'profileId', 100)
-      requireActivityProfile(runtime.store, sessionId, profileId)
-      const requestedPath = requireRawText(url.searchParams.get('path'), 'path', 4096)
-      return sendJson(res, 200, await readSftpFilePreview(runtime.connector, profileId, requestedPath))
     }
     if (method === 'GET' && segments[1] === 'download' && segments.length === 2) {
       if (!sessionId) throw httpError(400, 'sessionId is required')
@@ -1185,6 +1178,21 @@ function requireCredentialSecret(authType: CredentialEntry['authType'], secrets:
 function normalizeProxySecrets(value: unknown): ReturnType<typeof normalizeSecrets> {
   const { proxyPassword } = normalizeSecrets(value)
   return proxyPassword === undefined ? {} : { proxyPassword }
+}
+
+function readActivityFile<T, Access>(runtime: SshApiRuntime, sessionId: string, endpointId: string, authorize: () => Access, read: (session: RemoteFileSystemSession, access: Access) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  authorize()
+  const revision = runtime.store.browsingRevision(runtime.credentials.revision())
+  const checkAccess = (): Access => {
+    const access = authorize()
+    if (runtime.store.browsingRevision(runtime.credentials.revision()) !== revision) throw httpError(409, 'Remote connection configuration changed while browsing')
+    return access
+  }
+  return runtime.fileSessions.runActivity(sessionId, endpointId, revision, async session => {
+    const result = await read(session, checkAccess())
+    checkAccess()
+    return result
+  }, signal)
 }
 
 function requireActivityProfile(store: SshStore, sessionId: string, profileId: string): SessionInjection {

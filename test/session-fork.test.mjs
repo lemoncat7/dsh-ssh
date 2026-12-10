@@ -32,7 +32,7 @@ test('public fork without parentSession persists access before immediate UI read
   assert.deepEqual({ ...inherited, sessionId: 'parent', updatedAt: 1 }, store.injection('parent'))
   assert.deepEqual((await SshStore.open(path, defaults)).injection('child'), inherited)
   let route
-  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh', { store, aiTerminals: { activity() { return [] } } })
+  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh', { store, credentials: { revision: () => 0 }, aiTerminals: { activity() { return [] } } })
   const server = createServer((req, res) => void route.handler(req, res))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => server.close(resolve)))

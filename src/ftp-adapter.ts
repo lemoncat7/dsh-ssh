@@ -50,6 +50,8 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
   private closed = false
   private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: Client) {}
 
+  isClosed(): boolean { return this.closed || this.client.closed }
+
   static async open(endpoint: RemoteEndpointView, profile: FtpProfile, password: string, dialer: NetworkDialer, signal?: AbortSignal): Promise<FtpFileSystemSession> {
     signal?.throwIfAborted()
     const client = new FtpListingClient(profile.connectTimeoutMs, { allowSeparateTransferHost: false })

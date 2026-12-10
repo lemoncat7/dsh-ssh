@@ -34,7 +34,7 @@ async function fixture(t) {
   } } }
   const sessions = new EndpointSessionManager(files); t.after(() => sessions.closeAll())
   let route
-  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', { store, files, fileSessions: sessions, aiTerminals: { activity: () => [] } })
+  registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', { store, files, credentials: { revision: () => 0 }, fileSessions: sessions, aiTerminals: { activity: () => [] } })
   const server = createServer((req, res) => { void route.handler(req, res) }); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const base = `http://127.0.0.1:${server.address().port}/ssh-local/v1`

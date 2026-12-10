@@ -34,6 +34,7 @@ export interface RemoteDirectoryView {
 
 export interface RemoteFileSystemSession {
   readonly endpoint: RemoteEndpointView
+  isClosed?(): boolean
   list(path: string, signal?: AbortSignal): Promise<RemoteDirectoryView>
   stat(path: string, signal?: AbortSignal): Promise<RemoteFileEntry>
   download(path: string, destination: Writable, signal?: AbortSignal, options?: { size: number; concurrency: number }): Promise<void>

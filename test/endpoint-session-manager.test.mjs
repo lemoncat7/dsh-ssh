@@ -44,6 +44,23 @@ test('does not idle-reap a pane session while an operation is active', async () 
   assert.equal(closed, true)
 })
 
+test('disposing the plugin closes a chat file session that is still connecting', async () => {
+  const opening = Promise.withResolvers()
+  const connected = Promise.withResolvers()
+  let closed = false
+  const manager = new EndpointSessionManager({ async connect() {
+    opening.resolve()
+    await connected.promise
+    return { close() { closed = true } }
+  } })
+  const pending = manager.runActivity('chat', 'sftp:first', 'v1', () => assert.fail('disposed browser must not run'))
+  await opening.promise
+  manager.closeAll()
+  connected.resolve()
+  await assert.rejects(pending, error => error.status === 503)
+  assert.equal(closed, true)
+})
+
 function adapter(kind, ids, create) {
   return {
     kind,
