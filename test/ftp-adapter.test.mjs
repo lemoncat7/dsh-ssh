@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
+import { createServer } from 'node:http'
+import { Readable } from 'node:stream'
+import { NetworkDialer } from '../lib/network-dialer.js'
 import test from 'node:test'
 import { connectFtpProfile, FtpFileSystemAdapter } from '../lib/ftp-adapter.js'
 import { normalizeFtpProfileDraft } from '../lib/domain.js'
@@ -148,7 +151,94 @@ test('routed passive sockets retain listing data arriving before the control rep
   }
 })
 
-async function createFtpServer({ rootListing, mlsdListing, earlyData = false } = {}) {
+test('unparseable MLSD retries plain LIST and uses the directory-relative command for later lookups', async t => {
+  const server = await createFtpServer({ mlsdListing: 'nonstandard reply\r\n' })
+  t.after(server.close)
+  const session = await openListingSession(server.port)
+  t.after(() => session.close())
+  assert.equal((await session.list('/docs')).entries[0].name, 'readme.md')
+  assert.equal((await session.stat('/hello.txt')).size, 5)
+  assert.deepEqual(server.commands.filter(c => /^(MLSD|LIST)/.test(c)), ['MLSD /docs', 'LIST', 'LIST'])
+})
+
+test('unadvertised MLSD works through an HTTP CONNECT proxy for control and each passive listing', async t => {
+  const server = await createFtpServer({
+    rootListing: 'unrecognized directory format\r\n',
+    mlsdListing: 'type=cdir; .\r\ntype=file;size=12; notes 资料.txt\r\n',
+    advertiseMlsd: false, earlyData: true,
+  })
+  t.after(server.close)
+  const proxy = createServer(), sockets = new Set(), ports = []
+  proxy.on('connect', (request, socket, head) => {
+    const target = new URL('http://' + request.url)
+    assert.equal(target.hostname, '127.0.0.1')
+    ports.push(Number(target.port))
+    const upstream = net.connect(Number(target.port), '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection established\r\n\r\n')
+      if (head.length) upstream.write(head)
+      upstream.pipe(socket).pipe(upstream)
+    })
+    sockets.add(upstream); sockets.add(socket)
+    upstream.on('error', () => socket.destroy())
+    socket.on('error', () => upstream.destroy())
+  })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy()
+    await new Promise(resolve => proxy.close(resolve))
+  })
+  const dialer = new NetworkDialer({ proxyEntry: () => ({ id: 'test', proxyType: 'http', host: '127.0.0.1', port: proxy.address().port }) }, { readProxyEntry: async () => ({}) })
+  const session = await openListingSession(server.port, dialer, { type: 'saved', proxyId: 'test' })
+  t.after(() => session.close())
+  assert.deepEqual((await session.list('/')).entries.map(e => [e.name, e.kind, e.size]), [['notes 资料.txt', 'file', 12]])
+  assert.equal((await session.stat('/notes 资料.txt')).size, 12)
+  assert.deepEqual(server.commands.filter(c => /^(MLSD|LIST)/.test(c)), ['LIST -a /', 'LIST', 'MLSD', 'MLSD'])
+  assert.equal(ports[0], server.port)
+  assert.equal(ports.length, 5)
+})
+
+test('EPLF, Unix extended attributes and DOS indentations retain complete names and metadata', async t => {
+  const rootListing = [
+    '+i123,m1700000000,/,\tarchive',
+    '+i124,m1700000000,r,s17,\tmy report.txt',
+    '-rw-r--r--. 1 tester tester 5 Jan 01 2026 file with spaces',
+    '   12-05-25  05:03PM       <DIR>          DOS Folder',
+  ].join('\r\n')
+  const server = await createFtpServer({ rootListing })
+  t.after(server.close)
+  const session = await openListingSession(server.port)
+  t.after(() => session.close())
+  const { entries } = await session.list('/')
+  assert.equal(entries.length, 4)
+  assert.equal(entries.find(e => e.name === 'archive').kind, 'directory')
+  assert.equal(entries.find(e => e.name === 'DOS Folder').kind, 'directory')
+  const file = entries.find(e => e.name === 'my report.txt')
+  assert.equal(file.kind, 'file')
+  assert.equal(file.size, 17)
+  assert.equal(file.modifiedAt, 1700000000000)
+  assert.equal(entries.find(e => e.name === 'file with spaces').size, 5)
+})
+
+test('partially recognized LIST and contradictory empty MLSD never become a false missing file', async t => {
+  const rootListing = 'unrecognized listing for existing.txt\r\n-rw-r--r-- 1 test test 5 Jan 01 2026 ok.txt\r\n'
+  const server = await createFtpServer({ rootListing, mlsdListing: '', advertiseMlsd: false })
+  t.after(server.close)
+  const session = await openListingSession(server.port)
+  t.after(() => session.close())
+  await assert.rejects(session.list('/'), /目录列表格式/)
+  await assert.rejects(session.upload('/existing.txt', Readable.from(['content']), false), /目录列表格式/)
+  await assert.rejects(session.remove('/existing.txt', true), /目录列表格式/)
+  assert.equal(server.commands.some(c => /^(STOR|RMD|DELE) /.test(c)), false)
+})
+
+function openListingSession(port, dialer = { connect: (host, port, _route, timeout, signal) => connectSocket(host, port, timeout, signal) }, proxy = { type: 'none' }) {
+  return connectFtpProfile({
+    id: 'listing', name: 'Listing', protocol: 'ftp', host: '127.0.0.1', port,
+    username: 'tester', proxy, initialPath: '/', connectTimeoutMs: 3000, createdAt: 0, updatedAt: 0,
+  }, 'secret', dialer)
+}
+
+async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false } = {}) {
   const sockets = new Set()
   const commands = []
   const passiveServers = new Set()
@@ -172,7 +262,7 @@ async function createFtpServer({ rootListing, mlsdListing, earlyData = false } =
         const [verb] = command.split(' ', 1)
         if (verb === 'USER') socket.write('331 Password required\r\n')
         else if (verb === 'PASS') socket.write('230 Logged in\r\n')
-        else if (verb === 'FEAT') socket.write(mlsdListing === undefined ? '211 No features\r\n' : '211-Features\r\n MLST type*;size*;modify*;\r\n211 End\r\n')
+        else if (verb === 'FEAT') socket.write(!advertiseMlsd ? '211 No features\r\n' : '211-Features\r\n MLST type*;size*;modify*;\r\n211 End\r\n')
         else if (verb === 'TYPE' || verb === 'STRU' || verb === 'OPTS') socket.write('200 OK\r\n')
         else if (verb === 'PWD') socket.write(`257 "${cwd}" is current directory\r\n`)
         else if (verb === 'CWD') {

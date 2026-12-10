@@ -7,6 +7,8 @@ on:
       - src/remote-tar-download.ts
       - src/api.ts
       - src/ftp-adapter.ts
+      - src/ftp-listing*.ts
+      - test/ftp-adapter.test.mjs
       - test/transfer-error-isolation.test.mjs
       - test/*error.fixture.mjs
       - package.json
@@ -19,6 +21,8 @@ on:
       - src/remote-tar-download.ts
       - src/api.ts
       - src/ftp-adapter.ts
+      - src/ftp-listing*.ts
+      - test/ftp-adapter.test.mjs
       - test/transfer-error-isolation.test.mjs
       - test/*error.fixture.mjs
       - package.json
@@ -47,4 +51,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: node --test test/transfer-error-isolation.test.mjs test/session-file-upload.test.mjs test/endpoint-upload-api.test.mjs test/file-transfer-download.test.mjs
+      - run: node --test test/ftp-adapter.test.mjs test/transfer-error-isolation.test.mjs test/session-file-upload.test.mjs test/endpoint-upload-api.test.mjs test/file-transfer-download.test.mjs
