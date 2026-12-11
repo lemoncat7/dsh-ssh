@@ -2620,6 +2620,14 @@ export const messages = {
     "zh": "正在读取远端目录…",
     "en": "Reading remote directory…"
   },
+  "sftp-client.retryDirectory": {
+    "zh": "重新读取目录 {0}",
+    "en": "Retry reading directory {0}"
+  },
+  "sftp-client.directoryReadTimedOut": {
+    "zh": "读取远端目录超时，点击刷新可重试。",
+    "en": "Reading the remote directory timed out. Click Refresh to try again."
+  },
   "sftp-client.thisDirectoryIsEmpty": {
     "zh": "此目录为空",
     "en": "This directory is empty"

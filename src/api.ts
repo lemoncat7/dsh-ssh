@@ -255,19 +255,26 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       if ((segments[1] === 'upload' || segments[1] === 'download' && url.searchParams.get('inline') !== '1') && !canTransferFiles(access, endpointId)) throw httpError(403, '当前会话仅允许浏览此文件连接，请先开启传输权限')
     }
     authorize()
-    const readPane = <T>(read: (session: RemoteFileSystemSession) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    const readPane = async <T>(read: (session: RemoteFileSystemSession, signal: AbortSignal) => Promise<T>): Promise<void> => {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const paneId = requireText(url.searchParams.get('paneId'), 'paneId', 100)
-      if (scopedSession !== null) return readActivityFile(runtime, scopedSession, endpointId, authorize, read, signal)
-      return runtime.fileSessions.run(paneId, endpointId, read, signal)
-    }
-    if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
-      const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
+      if (res.destroyed) return
       const controller = new AbortController()
       const abort = (): void => { if (!res.writableEnded) controller.abort() }
       res.once('close', abort)
-      try { return sendJson(res, 200, await readPane(session => readRemoteFilePreview(session, path, controller.signal), controller.signal)) }
-      finally { res.off('close', abort) }
+      try {
+        const operation = (session: RemoteFileSystemSession): Promise<T> => read(session, controller.signal)
+        const result = scopedSession === null
+          ? await runtime.fileSessions.run(paneId, endpointId, operation, controller.signal)
+          : await readActivityFile(runtime, scopedSession, endpointId, authorize, operation, controller.signal, segments[1] === 'directory' && endpointId.startsWith('ftp:'))
+        if (!controller.signal.aborted) sendJson(res, 200, result)
+      } catch (error) {
+        if (!controller.signal.aborted) throw error
+      } finally { res.off('close', abort) }
+    }
+    if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
+      const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
+      return readPane((session, signal) => readRemoteFilePreview(session, path, signal))
     }
     if (method === 'PUT' && segments[1] === 'upload' && segments.length === 2) {
       requireMutationHeader(req)
@@ -279,11 +286,11 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     }
     if (method === 'GET' && segments[1] === 'stat' && segments.length === 2) {
       const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
-      return sendJson(res, 200, await readPane(session => session.stat(path)))
+      return readPane((session, signal) => session.stat(path, signal))
     }
     if (method === 'GET' && segments[1] === 'endpoints' && segments.length === 2) return sendJson(res, 200, runtime.files.endpoints())
     if (method === 'GET' && segments[1] === 'directory' && segments.length === 2) {
-      return sendJson(res, 200, await readPane(session => session.list(url.searchParams.get('path') ?? session.endpoint.initialPath)))
+      return readPane((session, signal) => session.list(url.searchParams.get('path') ?? session.endpoint.initialPath, signal))
     }
     if (method === 'GET' && segments[1] === 'download' && segments.length === 2) {
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
@@ -1180,7 +1187,7 @@ function normalizeProxySecrets(value: unknown): ReturnType<typeof normalizeSecre
   return proxyPassword === undefined ? {} : { proxyPassword }
 }
 
-function readActivityFile<T, Access>(runtime: SshApiRuntime, sessionId: string, endpointId: string, authorize: () => Access, read: (session: RemoteFileSystemSession, access: Access) => Promise<T>, signal?: AbortSignal): Promise<T> {
+function readActivityFile<T, Access>(runtime: SshApiRuntime, sessionId: string, endpointId: string, authorize: () => Access, read: (session: RemoteFileSystemSession, access: Access) => Promise<T>, signal?: AbortSignal, retryFtpDirectory = false): Promise<T> {
   authorize()
   const revision = runtime.store.browsingRevision(runtime.credentials.revision())
   const checkAccess = (): Access => {
@@ -1192,7 +1199,7 @@ function readActivityFile<T, Access>(runtime: SshApiRuntime, sessionId: string, 
     const result = await read(session, checkAccess())
     checkAccess()
     return result
-  }, signal)
+  }, signal, retryFtpDirectory ? checkAccess : undefined)
 }
 
 function requireActivityProfile(store: SshStore, sessionId: string, profileId: string): SessionInjection {

@@ -2,12 +2,70 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
+import { createFtpServer } from './fixtures/ftp-server.mjs'
 import { NetworkDialer } from '../lib/network-dialer.js'
 import test from 'node:test'
 import { connectFtpProfile, FtpFileSystemAdapter } from '../lib/ftp-adapter.js'
 import { normalizeFtpProfileDraft } from '../lib/domain.js'
 import { connectSocket } from '../lib/proxy.js'
 import { scanRemoteTree } from '../lib/remote-tree-scan.js'
+
+for (const protocol of ['ftp', 'ftps-implicit', 'ftps-explicit']) {
+  test(`${protocol} bounds a silent greeting or TLS handshake and releases the control connection`, { timeout: 6000 }, async t => {
+    let intercept = true
+    const closed = Promise.withResolvers()
+    const server = await createFtpServer({ interceptControl(socket) {
+      if (!intercept) return false
+      socket.once('close', closed.resolve)
+      socket.on('error', () => {})
+      socket.resume()
+      if (protocol === 'ftps-explicit') {
+        socket.write('220 Ready\r\n')
+        socket.once('data', command => {
+          assert.equal(command.toString().trim(), 'AUTH TLS')
+          socket.write('234 Starting TLS\r\n')
+        })
+      }
+      return true
+    } })
+    t.after(server.close)
+    const profile = { ...listingProfile(server.port), protocol, connectTimeoutMs: 150 }
+    await assert.rejects(connectFtpProfile(profile, 'secret', directDialer), /time(d\s*out|out)/i)
+    await closed.promise
+    if (protocol === 'ftp') {
+      intercept = false
+      const retry = await connectFtpProfile(listingProfile(server.port), 'secret', directDialer)
+      t.after(() => retry.close())
+      assert.equal((await retry.list('/docs')).entries[0].name, 'readme.md')
+    }
+  })
+}
+
+test('passive FTP data connections follow the current request when a control session is reused', { timeout: 6000 }, async t => {
+  const server = await createFtpServer()
+  t.after(server.close)
+  const first = new AbortController(), browse = new AbortController(), cancelled = new AbortController()
+  const enteringPassive = Promise.withResolvers()
+  const signals = []
+  const dialer = { async connect(host, port, route, timeout, signal) {
+    signals.push(signal)
+    if (signal === cancelled.signal) {
+      enteringPassive.resolve()
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    return directDialer.connect(host, port, route, timeout, signal)
+  } }
+  const session = await connectFtpProfile(listingProfile(server.port), 'secret', dialer, first.signal)
+  t.after(() => session.close())
+  first.abort()
+  assert.equal((await session.list('/docs', browse.signal)).entries[0].name, 'readme.md')
+  assert.deepEqual(signals, [first.signal, browse.signal])
+  const pending = session.list('/', cancelled.signal)
+  await enteringPassive.promise
+  cancelled.abort(new Error('Cancelled directory browse'))
+  await assert.rejects(pending, /Cancelled directory browse/)
+  assert.equal(session.isClosed(), true)
+})
 
 test('FTP uses the routed dialer for both control and passive data connections', async t => {
   const server = await createFtpServer()
@@ -231,81 +289,15 @@ test('partially recognized LIST and contradictory empty MLSD never become a fals
   assert.equal(server.commands.some(c => /^(STOR|RMD|DELE) /.test(c)), false)
 })
 
-function openListingSession(port, dialer = { connect: (host, port, _route, timeout, signal) => connectSocket(host, port, timeout, signal) }, proxy = { type: 'none' }) {
-  return connectFtpProfile({
+const directDialer = { connect: (host, port, _route, timeout, signal) => connectSocket(host, port, timeout, signal) }
+
+function listingProfile(port, proxy = { type: 'none' }) {
+  return {
     id: 'listing', name: 'Listing', protocol: 'ftp', host: '127.0.0.1', port,
     username: 'tester', proxy, initialPath: '/', connectTimeoutMs: 3000, createdAt: 0, updatedAt: 0,
-  }, 'secret', dialer)
+  }
 }
 
-async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false } = {}) {
-  const sockets = new Set()
-  const commands = []
-  const passiveServers = new Set()
-  let helloLocation = 'root'
-  const control = net.createServer(socket => {
-    sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
-    socket.setEncoding('utf8')
-    socket.write('220 Test FTP ready\r\n')
-    let input = ''
-    let passive
-    let passiveSocket
-    let cwd = '/'
-    socket.on('data', chunk => {
-      input += chunk
-      while (input.includes('\r\n')) {
-        const end = input.indexOf('\r\n')
-        const command = input.slice(0, end)
-        commands.push(command)
-        input = input.slice(end + 2)
-        const [verb] = command.split(' ', 1)
-        if (verb === 'USER') socket.write('331 Password required\r\n')
-        else if (verb === 'PASS') socket.write('230 Logged in\r\n')
-        else if (verb === 'FEAT') socket.write(!advertiseMlsd ? '211 No features\r\n' : '211-Features\r\n MLST type*;size*;modify*;\r\n211 End\r\n')
-        else if (verb === 'TYPE' || verb === 'STRU' || verb === 'OPTS') socket.write('200 OK\r\n')
-        else if (verb === 'PWD') socket.write(`257 "${cwd}" is current directory\r\n`)
-        else if (verb === 'CWD') {
-          const target = command.slice(4).trim()
-          if (target === '/' || target === '/docs' || target === '/shortcut') { cwd = target === '/shortcut' ? '/docs' : target; socket.write('250 Directory changed\r\n') }
-          else socket.write('550 Not a directory\r\n')
-        }
-        else if (verb === 'EPSV') {
-          passive = net.createServer(data => { passiveSocket = data })
-          passiveServers.add(passive)
-          passive.listen(0, '127.0.0.1', () => {
-            const address = passive.address()
-            socket.write(`229 Entering Extended Passive Mode (|||${address.port}|)\r\n`)
-          })
-        } else if (verb === 'LIST' || verb === 'MLSD') {
-          if (earlyData) setTimeout(() => socket.write('150 Opening data connection\r\n'), 30)
-          else socket.write('150 Opening data connection\r\n')
-          const requested = command.slice(4).trim().split(/\s+/).filter(token => !token.startsWith('-')).at(-1) || cwd
-          const root = `${helloLocation === 'root' ? '-rw-r--r-- 1 test test 5 Jan 01 2026 hello.txt\r\n' : ''}drwxr-xr-x 1 test test 0 Jan 01 2026 docs\r\nlrwxrwxrwx 1 test test 4 Jan 01 2026 shortcut -> docs\r\n`
-          const docs = `${helloLocation === 'docs' ? '-rw-r--r-- 1 test test 5 Jan 01 2026 hello.txt\r\n' : ''}-rw-r--r-- 1 test test 7 Jan 01 2026 readme.md\r\n`
-          passiveSocket?.end(verb === 'MLSD' ? mlsdListing : requested === '/docs' ? docs : rootListing ?? root)
-          setTimeout(() => { socket.write('226 Transfer complete\r\n'); passive?.close(); passiveServers.delete(passive); passiveSocket = undefined }, earlyData ? 60 : 20)
-        } else if (verb === 'RNFR') {
-          socket.write(command.slice(5).trim() === '/hello.txt' && helloLocation === 'root' ? '350 Ready for destination\r\n' : '550 Not found\r\n')
-        } else if (verb === 'RNTO') {
-          if (command.slice(5).trim() === '/docs/hello.txt' && helloLocation === 'root') { helloLocation = 'docs'; socket.write('250 Renamed\r\n') } else socket.write('550 Rename failed\r\n')
-        } else if (verb === 'DELE') {
-          helloLocation = 'deleted'
-          socket.write('250 File deleted\r\n')
-        } else if (verb === 'QUIT') socket.end('221 Bye\r\n')
-        else socket.write('502 Not implemented\r\n')
-      }
-    })
-  })
-  await new Promise((resolve, reject) => { control.once('error', reject); control.listen(0, '127.0.0.1', resolve) })
-  const address = control.address()
-  return {
-    commands,
-    port: address.port,
-    close: async () => {
-      for (const socket of sockets) socket.destroy()
-      for (const server of passiveServers) server.close()
-      await new Promise(resolve => control.close(resolve))
-    },
-  }
+function openListingSession(port, dialer = directDialer, proxy = { type: 'none' }) {
+  return connectFtpProfile(listingProfile(port, proxy), 'secret', dialer)
 }

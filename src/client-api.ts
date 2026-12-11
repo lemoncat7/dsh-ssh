@@ -123,7 +123,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   })
   if (method !== 'GET' && method !== 'HEAD' && response.ok) profilesRead.invalidate()
   if (response.status === 204) return undefined as T
-  const body = await response.json().catch(() => ({})) as Record<string, unknown>
+  const body = await response.json().catch((error: unknown) => {
+    init.signal?.throwIfAborted()
+    if (response.ok) throw error
+    return {}
+  }) as Record<string, unknown>
   if (!response.ok) throw new ApiError(response.status, typeof body.error === 'string' ? body.error : `HTTP ${response.status}`, body)
   return body as T
 }
@@ -155,8 +159,8 @@ export async function saveTransferPreferences(patch: Partial<TransferPreferences
 export function initializeTransferPreferences(): Promise<TransferPreferences> {
   return initializingTransferPreferences ??= saveTransferPreferences({ uploadConcurrency: readUploadConcurrency(), downloadConcurrency: readDownloadConcurrency(), onlyIfUnset: true }).finally(() => { initializingTransferPreferences = undefined })
 }
-export function loadActivityFileDirectory(sessionId: string, endpointId: string, paneId: string, path: string): Promise<SftpDirectoryView> {
-  return api(`/file-transfer/directory?${activityFileQuery(sessionId, endpointId, paneId, path)}`)
+export function loadActivityFileDirectory(sessionId: string, endpointId: string, paneId: string, path: string, signal?: AbortSignal): Promise<SftpDirectoryView> {
+  return api(`/file-transfer/directory?${activityFileQuery(sessionId, endpointId, paneId, path)}`, { signal: signal ?? null })
 }
 export function loadActivityFileEntry(sessionId: string, endpointId: string, paneId: string, path: string, signal?: AbortSignal): Promise<SftpEntryView> {
   return api(`/file-transfer/stat?${activityFileQuery(sessionId, endpointId, paneId, path)}`, { signal: signal ?? null })

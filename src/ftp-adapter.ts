@@ -48,7 +48,10 @@ export async function connectFtpProfile(profile: FtpProfile, password: string, d
 
 class FtpFileSystemSession implements RemoteFileSystemSession {
   private closed = false
-  private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: Client) {}
+  private operationSignal: AbortSignal | undefined
+  private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: Client, dialer: NetworkDialer) {
+    client.prepareTransfer = createPassiveTransfer(profile, dialer, () => this.operationSignal)
+  }
 
   isClosed(): boolean { return this.closed || this.client.closed }
 
@@ -57,7 +60,6 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
     const client = new FtpListingClient(profile.connectTimeoutMs, { allowSeparateTransferHost: false })
     const abort = (): void => client.close()
     signal?.addEventListener('abort', abort, { once: true })
-    client.prepareTransfer = createPassiveTransfer(profile, dialer, signal)
     const tlsOptions: tls.ConnectionOptions = {
       host: profile.host,
       rejectUnauthorized: true,
@@ -66,25 +68,24 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
     try {
       const raw = await dialer.connect(profile.host, profile.port, profile.proxy, profile.connectTimeoutMs, signal)
       if (signal?.aborted) { raw.destroy(); signal.throwIfAborted() }
-      if (profile.protocol === 'ftps-implicit') {
-        const secure = tls.connect({ ...tlsOptions, socket: raw })
-        const welcome = handleWelcome(client)
-        client.ftp.socket = secure
-        await Promise.all([waitForSecureConnect(secure, signal), welcome])
-        client.ftp.tlsOptions = tlsOptions
-      } else {
-        const welcome = handleWelcome(client)
-        client.ftp.socket = raw
-        await welcome
-        if (profile.protocol === 'ftps-explicit') await client.useTLS(tlsOptions)
+      client.ftp.socket = profile.protocol === 'ftps-implicit'
+        ? await secureControlSocket(raw, tlsOptions, profile.connectTimeoutMs, signal)
+        : raw
+      // basic-ftp arms the current control socket's timeout when the task begins.
+      await handleWelcome(client)
+      if (profile.protocol === 'ftps-explicit') {
+        await client.send('AUTH TLS')
+        client.ftp.socket = await secureControlSocket(raw, tlsOptions, profile.connectTimeoutMs, signal)
       }
+      if (profile.protocol !== 'ftp') client.ftp.tlsOptions = tlsOptions
       await client.login(profile.authMode === 'anonymous' ? 'anonymous' : profile.username, profile.authMode === 'anonymous' ? 'anonymous@' : password)
       await client.useDefaultSettings()
       if (profile.initialPath !== '/') await client.cd(profile.initialPath)
       signal?.throwIfAborted()
-      return new FtpFileSystemSession(endpoint, profile, client)
+      return new FtpFileSystemSession(endpoint, profile, client, dialer)
     } catch (error) {
       client.close()
+      signal?.throwIfAborted()
       throw error
     } finally { signal?.removeEventListener('abort', abort) }
   }
@@ -161,14 +162,16 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
     signal?.throwIfAborted()
     if (signal === undefined) return operation()
     const abort = (): void => this.close()
+    this.operationSignal = signal
     signal.addEventListener('abort', abort, { once: true })
     try { return await operation() }
-    finally { signal.removeEventListener('abort', abort) }
+    finally { this.operationSignal = undefined; signal.removeEventListener('abort', abort) }
   }
 }
 
-function createPassiveTransfer(profile: FtpProfile, dialer: NetworkDialer, defaultSignal?: AbortSignal) {
+function createPassiveTransfer(profile: FtpProfile, dialer: NetworkDialer, operationSignal: () => AbortSignal | undefined) {
   return async (ftp: FTPContext): Promise<FTPResponse> => {
+    const signal = operationSignal()
     let response: FTPResponse
     let port: number
     try {
@@ -178,8 +181,12 @@ function createPassiveTransfer(profile: FtpProfile, dialer: NetworkDialer, defau
       response = await ftp.request('PASV')
       port = parsePasvPort(response.message)
     }
-    const raw = await dialer.connect(profile.host, port, profile.proxy, profile.connectTimeoutMs, defaultSignal)
-    // Proxy handshakes consume `data`, leaving their socket in flowing mode.
+    const raw = await dialer.connect(profile.host, port, profile.proxy, profile.connectTimeoutMs, signal)
+    if (signal?.aborted || ftp.closed) {
+      raw.destroy()
+      signal?.throwIfAborted()
+      throw new Error('FTP session is closed')
+    }
     // LIST/RETR data can arrive before the control channel's 150 response makes
     // basic-ftp attach its pipeline. Buffer it until that consumer is ready.
     raw.pause()
@@ -197,24 +204,35 @@ function createPassiveTransfer(profile: FtpProfile, dialer: NetworkDialer, defau
   }
 }
 
-function handleWelcome(client: Client): Promise<FTPResponse> {
-  return client.ftp.handle(undefined, (response, task) => {
+async function handleWelcome(client: Client): Promise<void> {
+  const timeout = setTimeout(() => client.ftp.closeWithError(new Error('FTP greeting timed out')), client.ftp.timeout)
+  const welcome = client.ftp.handle(undefined, (response, task) => {
     if (response instanceof Error) task.reject(response)
     else if (response.code >= 200 && response.code < 300) task.resolve(response)
     else task.reject(new FTPError(response))
-  }) as Promise<FTPResponse>
+  })
+  client.ftp.socket.resume()
+  try { await welcome } finally { clearTimeout(timeout) }
 }
 
-function waitForSecureConnect(socket: TLSSocket, signal?: AbortSignal): Promise<void> {
+function secureControlSocket(raw: net.Socket, options: tls.ConnectionOptions, timeoutMs: number, signal?: AbortSignal): Promise<TLSSocket> {
   signal?.throwIfAborted()
+  const socket = tls.connect({ ...options, socket: raw })
   return new Promise((resolve, reject) => {
-    const abort = (): void => { cleanup(); socket.destroy(); reject(signal?.reason instanceof Error ? signal.reason : new Error('FTPS connection was aborted')) }
-    const ready = (): void => { cleanup(); resolve() }
+    const timeout = setTimeout(() => socket.destroy(new Error('FTPS TLS handshake timed out')), timeoutMs)
+    const abort = (): void => { socket.destroy(signal?.reason instanceof Error ? signal.reason : new Error('FTPS connection was aborted')) }
+    const ready = (): void => { cleanup(); resolve(socket) }
     const failed = (error: Error): void => { cleanup(); reject(error) }
-    const cleanup = (): void => { signal?.removeEventListener('abort', abort); socket.off('secureConnect', ready); socket.off('error', failed) }
+    const closed = (): void => failed(new Error('FTPS control socket closed during TLS handshake'))
+    const cleanup = (): void => {
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', abort)
+      socket.off('secureConnect', ready); socket.off('error', failed); socket.off('close', closed)
+    }
     signal?.addEventListener('abort', abort, { once: true })
     socket.once('secureConnect', ready)
     socket.once('error', failed)
+    socket.once('close', closed)
   })
 }
 

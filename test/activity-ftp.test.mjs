@@ -11,7 +11,7 @@ import { newSessionAccess } from '../lib/session-defaults.js'
 import { EndpointSessionManager } from '../lib/endpoint-session-manager.js'
 import { registerSshApi } from '../lib/api.js'
 
-async function fixture(t) {
+async function fixture(t, { onConnect } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'ssh-activity-ftp-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = await SshStore.open(join(root, 'state.json'), { allowPublicBind: false, defaultCommandTimeoutMs: 1000, maxOutputChars: 1000 })
@@ -23,9 +23,9 @@ async function fixture(t) {
   const data = Buffer.from('# FTP document\n\n```mermaid\ngraph TD; A-->B\n```\n')
   const saved = new Map([['/doc.md', data], ['/files/doc.md', data], ['/image.png', data]])
   const endpoint = { id: 'ftp:f', kind: 'ftp', protocol: 'ftp', name: 'FTP f', initialPath: '/files', address: 'test@f.test:21' }
-  const files = { async connect() { connects++; return {
+  const files = { async connect(_id, signal) { connects++; if (onConnect) await onConnect(signal); return {
     endpoint, close() {},
-    async list() { if (listGate) await listGate(); return { path: '/files', parent: '/', entries: [] } },
+    async list(_path, signal) { if (listGate) await listGate(signal); return { path: '/files', parent: '/', entries: [] } },
     async stat(path) { return { path, name: path.split('/').at(-1), kind: ['/dir','/files'].includes(path) ? 'directory' : 'file', size: path === '/large.md' ? 2_000_000 : (saved.get(path) ?? data).length, modifiedAt: 1 } },
     async download(path, target, signal) { reads++; await pipeline(Readable.from([saved.get(path) ?? data]), target, { signal }) },
     async upload(path, source) { const chunks = []; for await (const chunk of source) chunks.push(Buffer.from(chunk)); saved.set(path, Buffer.concat(chunks)) },
@@ -81,6 +81,34 @@ test('revoking FTP access during a queued browser request prevents a late respon
   await f.store.update(s=>{s.injections[0].fileEndpointIds=[]});gate.resolve()
   assert.equal((await pending).status,403)
 })
+for (const [scope, phase] of [['workspace', 'connect'], ['activity', 'list']]) {
+  test(`disconnecting the ${scope} directory request aborts the active ${phase} and allows another read`, { timeout: 5000 }, async t => {
+    const started = Promise.withResolvers(), stopped = Promise.withResolvers()
+    let block = true
+    async function waitForAbort(signal) {
+      if (!block) return
+      assert.ok(signal instanceof AbortSignal)
+      started.resolve()
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      stopped.resolve()
+      signal.throwIfAborted()
+    }
+    const f = await fixture(t, { onConnect: phase === 'connect' ? waitForAbort : undefined })
+    if (phase === 'list') f.setListGate(waitForAbort)
+    const query = new URLSearchParams({ endpointId: 'ftp:f', paneId: 'ftp-pane' })
+    if (scope === 'activity') query.set('sessionId', 's')
+    const url = f.base + '/file-transfer/directory?' + query
+    const browser = new AbortController()
+    const interrupted = assert.rejects(fetch(url, { signal: browser.signal }), { name: 'AbortError' })
+    await started.promise
+    browser.abort()
+    await Promise.all([interrupted, stopped.promise])
+    block = false
+    assert.equal((await fetch(url)).status, 200)
+    assert.equal((await fetch(url)).status, 200)
+    assert.equal(f.connects(), 2)
+  })
+}
 test('cross-origin pages cannot access FTP preview',async t=>{
   const f=await fixture(t)
   const result=await fetch(f.base+'/file-transfer/preview?'+new URLSearchParams({endpointId:'ftp:f',paneId:'other',path:'/doc.md'}),{headers:{Origin:'https://unrelated.test'}})

@@ -39,6 +39,7 @@ import { FileSortColumn } from './file-sort-column.js'
 
 
 interface SftpExplorerProps {
+  ftp?: boolean
   downloadAllowed?: boolean
   allowOverwrite?: boolean
   persistenceKey?: string
@@ -50,7 +51,7 @@ interface SftpExplorerProps {
   header?: ReactNode
   mountedDirectories?: Array<{ id: string; name: string; path: string }> | undefined
   workspace?: boolean
-  loadDirectory(path: string, persist: boolean): Promise<SftpDirectoryView>
+  loadDirectory(path: string, persist: boolean, signal: AbortSignal): Promise<SftpDirectoryView>
   loadPreview(path: string, signal?: AbortSignal): Promise<SftpFilePreviewView>
   saveMarkdown?: SaveMarkdown
   loadPathEntry(path: string, signal?: AbortSignal): Promise<SftpEntryView>
@@ -113,18 +114,22 @@ export function ActivitySftpBrowser({ sessionId, profile, profiles, browsingRevi
   return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} operations={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
 }
 
+// The server applies the profile timeout during connection setup. Bound the
+// whole directory HTTP request too, including proxying and reading its body.
+const FTP_DIRECTORY_REQUEST_TIMEOUT_MS = 5 * 60_000
+
 export function ActivityFtpBrowser({ sessionId, profile, profiles, browsingRevision, onProfile, canTransfer }: { sessionId: string; browsingRevision?: string | undefined; profile: ActivityProfileView; profiles: ActivityProfileView[]; onProfile(id: string): void; canTransfer: boolean }): JSX.Element {
   useSshLocale()
   const endpointId = profile.endpointId ?? profile.id
   const paneId = safePaneId(`activity-ftp-${sessionId}-${profile.id}`)
-  const loadDirectory = useCallback((path: string) => loadActivityFileDirectory(sessionId, endpointId, paneId, path), [sessionId, endpointId, paneId])
+  const loadDirectory = useCallback((path: string, _persist: boolean, signal: AbortSignal) => loadActivityFileDirectory(sessionId, endpointId, paneId, path, signal), [sessionId, endpointId, paneId])
   const loadPathEntry = useCallback((path: string, signal?: AbortSignal) => loadActivityFileEntry(sessionId, endpointId, paneId, path, signal), [sessionId, endpointId, paneId])
   const loadPreview = useCallback((path: string, signal?: AbortSignal) => loadActivityFilePreview(sessionId, endpointId, paneId, path, signal), [sessionId, endpointId, paneId])
   const fileUrl = useCallback((path: string, inline = false) => activityFileUrl(sessionId, endpointId, paneId, path, inline), [sessionId, endpointId, paneId])
   const uploadFile = useCallback((directory: string, file: File) => uploadActivityFtpFile(sessionId, endpointId, directory, file), [sessionId, endpointId])
   const header = <div className="dsh-ssh-sftp-hostbar"><span className="dsh-ssh-host-monogram">{profile.name.slice(0, 1).toUpperCase()}</span><label><span className="sr-only">{t('sftp-client.selectRemoteHost')}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}{item.kind === 'ftp' ? ` · ${item.protocol === 'ftp' ? 'FTP' : 'FTPS'}` : ''}</option>)}</select><small>{profile.protocol === 'ftp' ? 'FTP' : 'FTPS'} · {profile.username}@{profile.host}:{profile.port}</small></label></div>
   const key = remoteExplorerKey(sessionId, profile, browsingRevision)
-  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} header={header} loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile } : {}} />
+  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} header={header} ftp loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile } : {}} />
 }
 
 export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, embedded = false, terminalPath, paneKey, initialFollow = true }: { paneKey?: string; initialFollow?: boolean; profile: ProfileView; initialPath?: string; onEdit?(): void; onDelete?(): void; embedded?: boolean; terminalPath?: string | undefined }): JSX.Element {
@@ -145,10 +150,11 @@ export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, 
   </div>
 }
 
-function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
+function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, operations, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
   const locale = useSshLocale()
   const [expanded, setExpanded] = useState(false)
   const navigationId = useRef(0)
+  const directoryRequest = useRef<AbortController>()
   const tableRef = useRef<HTMLDivElement>(null)
   const scrollTop = useRef(0)
   const errorId = useId()
@@ -165,6 +171,7 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
   const [openedFile, setOpenedFile] = useState<SftpEntryView>()
   const [path, setPath] = useState(initialPath)
   const [loading, setLoading] = useState(true)
+  const [retryDirectory, setRetryDirectory] = useState<string>()
   const [uploading, setUploading] = useState<string>()
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwriteUpload>()
   const [draggingFiles, setDraggingFiles] = useState(false)
@@ -180,15 +187,32 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
     forgetRemoteListing(listingKey)
     if (!mounted.current) return
     const request = ++navigationId.current
+    directoryRequest.current?.abort()
+    const controller = new AbortController()
+    directoryRequest.current = controller
+    if (ftp) setRetryDirectory(target)
+    const timeout = ftp ? window.setTimeout(() => {
+      controller.abort(new Error(t('sftp-client.directoryReadTimedOut')))
+    }, FTP_DIRECTORY_REQUEST_TIMEOUT_MS) : undefined
     setLoading(true); setError(undefined); setOpenedFile(undefined); setPendingOverwrite(undefined)
     try {
-      const next = await loadDirectory(target, persist)
+      const next = await loadDirectory(target, persist, controller.signal)
       if (request !== navigationId.current) return
+      if (ftp) setRetryDirectory(undefined)
       if (listingKey !== undefined) rememberRemoteListing(listingKey, next)
       scrollTop.current = restore?.scrollTop ?? 0
       setDirectory(next); setPath(next.path); setOpenedFile(restore?.openedFile)
-    } catch (reason) { if (request === navigationId.current) setError(fromFollow ? t('sftp-client.followUnavailable', [target, errorMessage(reason)]) : errorMessage(reason)) } finally { if (request === navigationId.current) setLoading(false) }
-  }, [listingKey, loadDirectory])
+    } catch (reason) {
+      if (request === navigationId.current) {
+        const message = errorMessage(controller.signal.aborted ? controller.signal.reason : reason)
+        setError(fromFollow ? t('sftp-client.followUnavailable', [target, message]) : message)
+      }
+    } finally {
+      window.clearTimeout(timeout)
+      if (directoryRequest.current === controller) directoryRequest.current = undefined
+      if (request === navigationId.current) setLoading(false)
+    }
+  }, [listingKey, loadDirectory, ftp])
   // A session's working directory may change while a browse request is in
   // flight. It is a default, not a command to reset this remembered browser.
   const resetPath = persistenceKey === undefined ? initialPath : undefined
@@ -199,6 +223,7 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
     const target = saved?.directory ?? initialPath
     const recent = recentRemoteListing(listingKey, target)
     if (recent) {
+      setRetryDirectory(undefined)
       scrollTop.current = saved?.scrollTop ?? 0
       setDirectory(recent)
       setPath(recent.path)
@@ -207,7 +232,7 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
     } else {
       void browse(target, false, saved)
     }
-    return () => { mounted.current = false; navigationId.current++ }
+    return () => { mounted.current = false; navigationId.current++; directoryRequest.current?.abort() }
   }, [browse, resetPath, persistenceKey, listingKey])
   useLayoutEffect(() => {
     if (!directory || loading) return
@@ -226,12 +251,16 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
   }, [followPath, loading, openedFile, uploading, pendingOverwrite, deleteTarget, directory, path, initialPath, browse])
   const openEntry = (entry: SftpEntryView): void => {
     if (isNavigableRemoteEntry(entry)) { void browse(entry.path, true); return }
-    navigationId.current++; setLoading(false); setError(undefined); setPath(directory?.path ?? initialPath); setOpenedFile(entry)
+    navigationId.current++
+    directoryRequest.current?.abort()
+    setRetryDirectory(undefined)
+    setLoading(false); setError(undefined); setPath(directory?.path ?? initialPath); setOpenedFile(entry)
   }
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     if (loading) return
     const request = ++navigationId.current
+    setRetryDirectory(undefined)
     setLoading(true); setError(undefined)
     try {
       const entry = await loadPathEntry(explorerInputPath(path, directory?.path ?? initialPath))
@@ -326,8 +355,8 @@ function SftpExplorer({ persistenceKey, retainListing, initialPath, followPath, 
     {openedFile ? <SftpFilePreview key={openedFile.path} entry={openedFile} loadPreview={loadPreview} saveMarkdown={saveMarkdown} loadPathEntry={loadPathEntry} fileUrl={fileUrl} onBack={() => setOpenedFile(undefined)} inDirectoryModal={expanded} downloadAllowed={downloadAllowed} /> : <>
       <form className={`dsh-ssh-sftp-pathbar${uploadFile === undefined ? '' : ' has-upload'}${nativeSessionId === undefined ? '' : ' has-native-open'}${followControl ? ' has-follow' : ''}`} aria-busy={loading} onSubmit={event => { void submit(event) }}>
         <button type="button" aria-label={t("sftp-client.goToParentDirectory")} title={t("sftp-client.goToParentDirectory")} disabled={directory?.parent == null || loading} onClick={() => { if (directory?.parent) void browse(directory.parent, true) }}><IconChevronLeftOutline14 size={14} /></button>
-        <input aria-label={t("sftp-client.directoryOrFilePath")} title={t("sftp-client.enterADirectoryToBrowseOrAFileTo")} placeholder={t("sftp-client.directoryOrFilePathPressEnterToOpen")} value={path} readOnly={loading} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} spellCheck={false} onChange={event => { setPath(event.target.value); setError(undefined) }} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault() }} />
-        <button type="button" aria-label={t("file-transfer-workspace.refreshDirectory")} title={t("file-transfer-workspace.refreshDirectory")} disabled={loading} onClick={() => { void browse(directory?.path ?? path, false) }}><IconRefreshOutline16 size={15} /></button>
+        <input aria-label={t("sftp-client.directoryOrFilePath")} title={t("sftp-client.enterADirectoryToBrowseOrAFileTo")} placeholder={t("sftp-client.directoryOrFilePathPressEnterToOpen")} value={path} readOnly={loading} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} spellCheck={false} onChange={event => { setPath(event.target.value); setRetryDirectory(undefined); setError(undefined) }} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault() }} />
+        <button type="button" aria-label={t("file-transfer-workspace.refreshDirectory")} title={retryDirectory === undefined ? t("file-transfer-workspace.refreshDirectory") : t("sftp-client.retryDirectory", [retryDirectory])} disabled={loading && retryDirectory === undefined} onClick={() => { void browse(retryDirectory ?? directory?.path ?? path, false) }}><IconRefreshOutline16 size={15} /></button>
         {followControl}
         <button type="button" aria-label={expanded ? t("sftp-client.closeDirectoryDialog") : t("sftp-client.expandDirectory")} title={expanded ? t("sftp-client.closeDirectoryDialog") : t("sftp-client.openDirectoryInADialog")} disabled={directory === undefined} onClick={() => setExpanded(value => !value)}><IconFullscreenOutline16 size={16} /></button>
         {nativeSessionId !== undefined && <NativeDirectoryButton sessionId={nativeSessionId} path={directory?.path} onMessage={setOperationMessage} />}
