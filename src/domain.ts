@@ -197,7 +197,7 @@ export interface SavedCommand {
   updatedAt: number
 }
 
-export function normalizeFtpProfileDraft(value: unknown): FtpProfileDraft {
+export function normalizeFtpProfileDraft(value: unknown, credentialUsername?: (id: string) => string): FtpProfileDraft {
   const input = record(value, 'FTP profile')
   const protocol = input.protocol
   if (protocol !== 'ftp' && protocol !== 'ftps-explicit' && protocol !== 'ftps-implicit') {
@@ -205,6 +205,8 @@ export function normalizeFtpProfileDraft(value: unknown): FtpProfileDraft {
   }
   const authMode = input.authMode ?? 'password'
   if (authMode !== 'password' && authMode !== 'anonymous') throw bad('invalid FTP authMode')
+  const { credentialId } = authMode === 'anonymous' ? {} : optionalText(input.credentialId, 'credentialId', 1, 100)
+  const username = credentialId !== undefined && credentialUsername ? credentialUsername(credentialId) : input.username
   const proxy = normalizeFtpProxy(input.proxy)
   const defaultPort = protocol === 'ftps-implicit' ? 990 : 21
   return {
@@ -215,8 +217,8 @@ export function normalizeFtpProfileDraft(value: unknown): FtpProfileDraft {
     host: text(input.host, 'host', 1, 253),
     port: integer(input.port ?? defaultPort, 'port', 1, 65_535),
     authMode,
-    username: authMode === 'anonymous' ? 'anonymous' : text(input.username, 'username', 1, 128),
-    ...(authMode === 'anonymous' ? {} : optionalText(input.credentialId, 'credentialId', 1, 100)),
+    username: authMode === 'anonymous' ? 'anonymous' : text(username, 'username', 1, 128),
+    ...(credentialId === undefined ? {} : { credentialId }),
     proxy,
     initialPath: remotePath(input.initialPath ?? '/', 'initialPath'),
     connectTimeoutMs: integer(input.connectTimeoutMs ?? 15_000, 'connectTimeoutMs', 1000, 120_000),

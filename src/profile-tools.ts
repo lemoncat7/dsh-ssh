@@ -62,7 +62,7 @@ export function profileCreationTools(store:SshStore,credentials:SshCredentialVau
       profile:{type:'object',required:true,additionalProperties:false,properties:{...common,
         protocol:{type:'string',required:true,enum:['ftp','ftps-explicit','ftps-implicit']},
         authMode:{type:'string',enum:['password','anonymous'],description:'Defaults to password.'},
-        username:{type:'string',description:'Required for password authentication; anonymous mode sets anonymous automatically.'},
+        username:{type:'string',description:'Required only for a connection-specific password. A saved credential supplies its username and password. Anonymous login uses anonymous.'},
         initialPath:{type:'string',description:'Initial remote directory; defaults to /.'},tlsServerName:{type:'string'},
         proxy:{type:'object',additionalProperties:false,properties:{type:{type:'string',required:true,enum:['none','saved']},proxyId:{type:'string'}}},
       }},

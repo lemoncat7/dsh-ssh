@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto'
-import {normalizeProfileDraft,normalizeFtpProfileDraft,normalizeSecrets,type SshProfile,type FtpProfile} from './domain.js'
+import {normalizeProfileDraft,normalizeFtpProfileDraft,normalizeSecrets,type SshProfile,type FtpProfile,type FtpProfileDraft,type CredentialEntry} from './domain.js'
 import {findDuplicateProfileEndpoint} from './profile-endpoint.js'
 import type {SshStore} from './store.js'
 import type {SshCredentialVault} from './credentials.js'
@@ -19,14 +19,20 @@ export async function createSshProfile(store:SshStore,credentials:SshCredentialV
   return profile
 }
 
+export function requiredPasswordCredential(store: SshStore, id: string): CredentialEntry {
+  const entry = store.credentialEntry(id)
+  if (!entry) throw Object.assign(new Error('credential entry was not found'), { status: 404 })
+  if (entry.authType !== 'password') throw Object.assign(new Error('FTP connections require a password credential'), { status: 400 })
+  return entry
+}
+
+export function resolveFtpProfileDraft(store: SshStore, input: unknown): FtpProfileDraft {
+  return normalizeFtpProfileDraft(input, id => requiredPasswordCredential(store, id).username)
+}
+
 /** FTP passwords remain in the credential provider, outside profile state. */
 export async function createFtpProfile(store:SshStore,credentials:SshCredentialVault,input:unknown,secretInput:unknown):Promise<FtpProfile> {
-  const draft=normalizeFtpProfileDraft(input),secrets=normalizeSecrets(secretInput),now=Date.now()
-  if(draft.credentialId!==undefined){
-    const entry=store.credentialEntry(draft.credentialId)
-    if(!entry)throw Object.assign(new Error('credential entry was not found'),{status:404})
-    if(entry.authType!=='password')throw Object.assign(new Error('FTP connections require a password credential'),{status:400})
-  }
+  const draft=resolveFtpProfileDraft(store,input),secrets=normalizeSecrets(secretInput),now=Date.now()
   if(draft.authMode!=='anonymous'&&draft.credentialId===undefined&&!secrets.password)throw Object.assign(new Error('FTP password is required'),{status:400})
   const profile:FtpProfile={...draft,id:createId('ftp'),port:draft.port??(draft.protocol==='ftps-implicit'?990:21),proxy:draft.proxy??{type:'none'},initialPath:draft.initialPath??'/',connectTimeoutMs:draft.connectTimeoutMs??15_000,createdAt:now,updatedAt:now}
   if(profile.authMode!=='anonymous'&&profile.credentialId===undefined)await credentials.replaceFtp(profile.id,{password:secrets.password!})

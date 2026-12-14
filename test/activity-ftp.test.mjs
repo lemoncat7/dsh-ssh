@@ -42,10 +42,15 @@ async function fixture(t, { onConnect } = {}) {
   return { store, base, get, reads: () => reads, connects: () => connects, saved, setListGate: fn => { listGate = fn } }
 }
 test('FTP-only activity includes only the current session granted file connections', async t => {
-  const f = await fixture(t), r = await fetch(f.base + '/activity?sessionId=s')
+  const f = await fixture(t)
+  await f.store.update(state => {
+    state.credentialEntries.push({ id: 'library', name: 'Library', authType: 'password', username: 'vault-user', createdAt: 1, updatedAt: 1 })
+    state.ftpProfiles[0].credentialId = 'library'
+  })
+  const r = await fetch(f.base + '/activity?sessionId=s')
   assert.equal(r.status, 200)
   const view = await r.json(); assert.equal(view.injection.sessionId, 's')
-  assert.deepEqual(view.profiles.map(p => [p.id,p.kind,p.cwd]), [['ftp:f','ftp','/files']])
+  assert.deepEqual(view.profiles.map(p => [p.id,p.kind,p.cwd,p.username]), [['ftp:f','ftp','/files','vault-user']])
   const empty = await (await fetch(f.base + '/activity?sessionId=unmounted')).json()
   assert.equal(empty.injection,null); assert.equal(empty.profiles.length,0)
   assert.equal(f.connects(),0)

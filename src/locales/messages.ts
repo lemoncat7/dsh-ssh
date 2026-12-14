@@ -1948,10 +1948,6 @@ export const messages = {
     "zh": "凭据来源",
     "en": "Credential source"
   },
-  "ftp-profile-editor.saveThePasswordWithThisConnectionOnly": {
-    "zh": "此连接单独保存密码",
-    "en": "Save the password with this connection only"
-  },
   "ftp-profile-editor.notEchoedAfterSaving": {
     "zh": "保存后不会回显",
     "en": "Not echoed after saving"

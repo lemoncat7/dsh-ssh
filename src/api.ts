@@ -1,4 +1,4 @@
-import {createSshProfile,createFtpProfile} from './profile-creation.js'
+import {createSshProfile,createFtpProfile,requiredPasswordCredential,resolveFtpProfileDraft} from './profile-creation.js'
 import { normalizeSftpPathMappings } from './sftp-path-mapping.js'
 import { exportConfiguration, previewConfiguration, importConfiguration } from './config-backup.js'
 import { randomBytes } from 'node:crypto'
@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises'
 import { HostKeyRequiredError, SshConnector } from './connector.js'
 import { SshCredentialVault } from './credentials.js'
 import {
-  normalizeCredentialEntryDraft, normalizeForwardDraft, normalizeFtpProfileDraft, normalizeProfileDraft, normalizeProxyEntryDraft, normalizeRemoteProjectDraft, normalizeSecrets,
+  normalizeCredentialEntryDraft, normalizeForwardDraft, normalizeProfileDraft, normalizeProxyEntryDraft, normalizeRemoteProjectDraft, normalizeSecrets,
   type CredentialEntry, type ForwardRule, type FtpProfile, type ProxyEntry, type RemoteProject, type SessionInjection, type SshProfile, type WorkspaceMountConfiguration,
 } from './domain.js'
 import { ForwardManager } from './forwards.js'
@@ -31,7 +31,7 @@ import { fileEndpointIds, canTransferFiles } from './file-access-policy.js'
 import { MAX_MEDIA_PREVIEW_BYTES } from './text-preview.js'
 import { ActivityEventBus, streamActivityEvents } from './activity-events.js'
 import { deleteLocalWorkspaceEntries, listLocalWorkspace, openLocalWorkspaceFile, readLocalWorkspacePreview, statLocalWorkspacePath } from './local-workspace.js'
-import { connectFtpProfile } from './ftp-adapter.js'
+import { connectFtpProfile, resolveFtpProfileUsername } from './ftp-adapter.js'
 import { NetworkDialer } from './network-dialer.js'
 import { RemoteFileSystems } from './remote-file-systems.js'
 import { FileTransferManager, type TransferConflictPolicy } from './file-transfer-manager.js'
@@ -330,16 +330,15 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     if (method === 'POST' && segments[1] === 'test-draft' && segments.length === 2) {
       requireMutationHeader(req)
       const body = await readObject(req)
-      const draft = normalizeFtpProfileDraft(body.profile)
+      const draft = resolveFtpProfileDraft(runtime.store, body.profile)
       const id = body.profileId === undefined ? createId('ftp-preview') : requiredFtpProfile(runtime.store, requireText(body.profileId, 'profileId', 100)).id
-      const previous = body.profileId === undefined ? {} : await runtime.credentials.readFtp(id)
+      const previous = body.profileId === undefined || draft.authMode === 'anonymous' || draft.credentialId !== undefined ? {} : await runtime.credentials.readFtp(id)
       const secrets = { ...previous, ...normalizeSecrets(body.secrets) }
       if (draft.authMode !== 'anonymous' && !secrets.password && draft.credentialId === undefined) throw httpError(400, 'FTP password is required')
-      const credentialEntry = draft.credentialId === undefined ? undefined : requiredPasswordCredential(runtime.store, draft.credentialId)
-      const password = draft.authMode === 'anonymous' ? 'anonymous@' : credentialEntry === undefined ? secrets.password! : (await runtime.credentials.readEntry(credentialEntry.id)).password
+      const password = draft.authMode === 'anonymous' ? 'anonymous@' : draft.credentialId === undefined ? secrets.password! : (await runtime.credentials.readEntry(draft.credentialId)).password
       if (!password) throw httpError(400, 'FTP password credential is not configured')
       const now = Date.now()
-      const profile: FtpProfile = { ...draft, id, username: credentialEntry?.username ?? draft.username, port: draft.port ?? defaultFtpPort(draft.protocol), proxy: draft.proxy ?? { type: 'none' }, initialPath: draft.initialPath ?? '/', connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, createdAt: now, updatedAt: now }
+      const profile: FtpProfile = { ...draft, id, port: draft.port ?? defaultFtpPort(draft.protocol), proxy: draft.proxy ?? { type: 'none' }, initialPath: draft.initialPath ?? '/', connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, createdAt: now, updatedAt: now }
       const session = await connectFtpProfile(profile, password, runtime.dialer)
       try { await session.list(profile.initialPath); return sendJson(res, 200, { ok: true }) } finally { session.close() }
     }
@@ -354,8 +353,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       requireMutationHeader(req)
       const previous = requiredFtpProfile(runtime.store, id)
       const body = await readObject(req)
-      const draft = normalizeFtpProfileDraft(body.profile)
-      if (draft.credentialId !== undefined) requiredPasswordCredential(runtime.store, draft.credentialId)
+      const draft = resolveFtpProfileDraft(runtime.store, body.profile)
       const secrets = normalizeSecrets(body.secrets)
       const next: FtpProfile = { ...previous, ...draft, id, port: draft.port ?? defaultFtpPort(draft.protocol), proxy: draft.proxy ?? { type: 'none' }, initialPath: draft.initialPath ?? '/', connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, createdAt: previous.createdAt, updatedAt: Date.now() }
       if (draft.credentialId === undefined) delete next.credentialId
@@ -901,7 +899,8 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     if (method === 'GET' && segments.length === 1) {
       if (!sessionId) throw httpError(400, 'sessionId is required')
       const injection = runtime.store.injection(sessionId)
-      const profiles = sessionRemotes(injection, runtime.store.profiles(), runtime.store.ftpProfiles(), runtime.store.remoteProjects())
+      const ftpProfiles = runtime.store.ftpProfiles().map(profile => resolveFtpProfileUsername(runtime.store, profile))
+      const profiles = sessionRemotes(injection, runtime.store.profiles(), ftpProfiles, runtime.store.remoteProjects())
       return sendJson(res, 200, {
         injection: injection ?? null,
         browsingRevision: runtime.store.browsingRevision(runtime.credentials.revision()),
@@ -1145,12 +1144,6 @@ function requiredFtpProfile(store: SshStore, id: string): FtpProfile {
   const profile = store.ftpProfile(id)
   if (profile === undefined) throw httpError(404, 'FTP profile was not found')
   return profile
-}
-
-function requiredPasswordCredential(store: SshStore, id: string): CredentialEntry {
-  const entry = requiredCredentialEntry(store, id)
-  if (entry.authType !== 'password') throw httpError(400, 'FTP connections require a password credential')
-  return entry
 }
 
 function requiredRemoteProject(store: SshStore, id: string, profileId: string): RemoteProject {

@@ -114,9 +114,10 @@ test('existing credential references stay in the vault and do not copy their sec
  await f.store.update(s=>s.credentialEntries.push({id:'saved',name:'用户给定凭据',username:'test',authType:'password',createdAt:now,updatedAt:now}))
  await f.vault.replaceEntry('saved',{password:'existing-DO-NOT-ECHO'})
  const before=f.records.size
- for(const [tool,profile] of [['ssh_profile_create',{...ssh(),credentialId:'saved'}],['ftp_profile_create',{...ftp(),credentialId:'saved'}]]){
+ const {username,...ftpDraft}=ftp()
+ for(const [tool,profile] of [['ssh_profile_create',{...ssh(),credentialId:'saved'}],['ftp_profile_create',{...ftpDraft,credentialId:'saved'}]]){
   const text=await f.call(tool,{profile}),result=JSON.parse(text)
-  assert.equal(result.profile.credentialId,'saved');assert.ok(!text.includes('existing-DO-NOT-ECHO'))
+  assert.equal(result.profile.credentialId,'saved');assert.equal(result.profile.username,'test');assert.ok(!text.includes('existing-DO-NOT-ECHO'))
  }
  assert.equal(f.records.size,before)
 })

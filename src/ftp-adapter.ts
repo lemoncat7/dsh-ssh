@@ -17,10 +17,10 @@ export class FtpFileSystemAdapter implements RemoteFileSystemAdapter {
 
   endpoint(id: string): RemoteEndpointView | undefined {
     const profile = this.store.ftpProfile(id)
-    return profile === undefined ? undefined : ftpEndpoint(this.resolveProfile(profile))
+    return profile === undefined ? undefined : ftpEndpoint(resolveFtpProfileUsername(this.store, profile))
   }
 
-  endpoints(): RemoteEndpointView[] { return this.store.ftpProfiles().map(profile => ftpEndpoint(this.resolveProfile(profile))) }
+  endpoints(): RemoteEndpointView[] { return this.store.ftpProfiles().map(profile => ftpEndpoint(resolveFtpProfileUsername(this.store, profile))) }
 
   async connect(id: string, signal?: AbortSignal): Promise<RemoteFileSystemSession> {
     const profile = this.store.ftpProfile(id)
@@ -33,13 +33,13 @@ export class FtpFileSystemAdapter implements RemoteFileSystemAdapter {
     const resolved = entry === undefined ? profile : { ...profile, username: entry.username }
     return FtpFileSystemSession.open(ftpEndpoint(resolved), resolved, secrets.password, this.dialer, signal)
   }
+}
 
-  private resolveProfile(profile: FtpProfile): FtpProfile {
-    if (profile.authMode === 'anonymous') return { ...profile, username: 'anonymous' }
-    if (profile.credentialId === undefined) return profile
-    const entry = this.store.credentialEntry(profile.credentialId)
-    return entry?.authType === 'password' ? { ...profile, username: entry.username } : profile
-  }
+export function resolveFtpProfileUsername(store: SshStore, profile: FtpProfile): FtpProfile {
+  if (profile.authMode === 'anonymous') return { ...profile, username: 'anonymous' }
+  if (profile.credentialId === undefined) return profile
+  const entry = store.credentialEntry(profile.credentialId)
+  return entry?.authType === 'password' ? { ...profile, username: entry.username } : profile
 }
 
 export async function connectFtpProfile(profile: FtpProfile, password: string, dialer: NetworkDialer, signal?: AbortSignal): Promise<RemoteFileSystemSession> {
