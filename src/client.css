@@ -2524,7 +2524,7 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-sftp-columns,
 .dsh-ssh-sftp-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 58px 72px 60px;
+  grid-template-columns: minmax(0, 1fr) 58px 120px 60px;
   align-items: center;
   gap: 7px;
 }

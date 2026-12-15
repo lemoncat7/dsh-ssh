@@ -9,6 +9,7 @@ import { connectFtpProfile, FtpFileSystemAdapter } from '../lib/ftp-adapter.js'
 import { normalizeFtpProfileDraft } from '../lib/domain.js'
 import { connectSocket } from '../lib/proxy.js'
 import { scanRemoteTree } from '../lib/remote-tree-scan.js'
+import { formatFileTime } from '../lib/file-entry-time.js'
 
 for (const protocol of ['ftp', 'ftps-implicit', 'ftps-explicit']) {
   test(`${protocol} bounds a silent greeting or TLS handshake and releases the control connection`, { timeout: 6000 }, async t => {
@@ -275,6 +276,30 @@ test('EPLF, Unix extended attributes and DOS indentations retain complete names 
   assert.equal(file.size, 17)
   assert.equal(file.modifiedAt, 1700000000000)
   assert.equal(entries.find(e => e.name === 'file with spaces').size, 5)
+  assert.equal(formatFileTime(entries.find(e => e.name === 'file with spaces')).compact, 'Jan 01 2026')
+  assert.equal(formatFileTime(entries.find(e => e.name === 'DOS Folder')).full, '12-05-25 05:03PM')
+  assert.equal(server.commands.some(command => command.startsWith('MDTM')), false)
+})
+
+test('MLSD renders known modification times locally and leaves missing times blank', async t => {
+  const mlsdListing = 'type=file;modify=20260930181500; file.txt\r\ntype=dir; folder\r\n'
+  const server = await createFtpServer({ mlsdListing })
+  t.after(server.close)
+  const session = await openListingSession(server.port)
+  t.after(() => session.close())
+  const { entries } = await session.list('/')
+  const file = entries.find(e => e.name === 'file.txt')
+  const expected = new Date('2026-09-30T18:15:00Z')
+  assert.equal(file.modifiedAt, expected.getTime())
+  assert.equal(formatFileTime(file).full, expected.toLocaleString())
+  assert.deepEqual(formatFileTime(entries.find(e => e.name === 'folder')), { compact: '—', full: '—' })
+})
+
+test('unusable timestamps fall back to server text without converting its timezone', () => {
+  for (const modifiedAt of [0, NaN, Infinity, 1e20, null, undefined]) {
+    assert.deepEqual(formatFileTime({ modifiedAt, modifiedAtText: '  Dec 11 14:35 ' }), { compact: 'Dec 11 14:35', full: 'Dec 11 14:35' })
+    assert.equal(formatFileTime({ modifiedAt, modifiedAtText: ' ' }).compact, '—')
+  }
 })
 
 test('partially recognized LIST and contradictory empty MLSD never become a false missing file', async t => {

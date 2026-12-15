@@ -34,6 +34,7 @@ import { useMarkdownDraft, type SaveMarkdown } from './use-markdown-draft.js'
 import { Dialog } from './ui-components.js'
 import { MarkdownCodeFence } from './mermaid-preview.js'
 import { sortFileEntries, type FileEntrySortKey, type FileEntrySortDirection } from './file-entry-sort.js'
+import { formatFileTime } from './file-entry-time.js'
 import { FileSortColumn } from './file-sort-column.js'
 
 
@@ -374,6 +375,7 @@ function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath,
           : directory?.entries.length === 0 ? <p className="dsh-ssh-sftp-state">{t("sftp-client.thisDirectoryIsEmpty")}</p>
             : entries.map(entry => {
               const directoryEntry = isNavigableRemoteEntry(entry)
+              const modified = formatFileTime(entry)
               const dragOperation = remoteDragSource === undefined || operations === undefined ? undefined : remoteDropOperation(remoteDragSource, { endpointId: operations.endpointId, directory: entry.path })
               const acceptsRemoteDrop = directoryEntry && dragOperation !== 'none' && dragOperation !== 'invalid'
               return <div role="row" tabIndex={0} aria-label={`${entry.name}${directoryEntry ? t("file-transfer-workspace.directoryClickToEnterAcceptsDragDrop") : t("sftp-client.fileClickToPreview")}`} data-ssh-interactive="row" data-ssh-context-row draggable={operations !== undefined && (entry.kind === 'file' || directoryEntry)} className={`dsh-ssh-sftp-row is-${directoryEntry ? 'directory' : entry.kind}${remoteDropTarget === entry.path ? ' is-drop-target' : ''}`} key={entry.path}
@@ -386,7 +388,7 @@ function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath,
                 onDrop={event => { if (!directoryEntry) return; event.preventDefault(); event.stopPropagation(); setRemoteDropTarget(undefined); if (canDropFiles && isFileDrag(event)) { const files = Array.from(event.dataTransfer.files); if (files.length > 0) void uploadFiles(files, entry.path); return } const source = parseRemoteFilesDragPayload(event.dataTransfer.getData(REMOTE_FILES_DRAG_TYPE)); if (source !== undefined) void applyRemoteDrop(source, entry.path) }}>
               <FileNameTooltip name={entry.name}>{directoryEntry ? <IconFolderClose16 size={16} /> : <IconDataOutline16 size={16} />}<strong>{entry.name}</strong></FileNameTooltip>
               <small>{directoryEntry ? '-' : formatBytes(entry.size)}</small>
-              <small>{formatFileTime(entry.modifiedAt)}</small>
+              <small title={modified.full}>{modified.compact}</small>
               <div className="dsh-ssh-sftp-row-actions">
                 {downloadAllowed && entry.kind === 'file' && <a className="dsh-ssh-sftp-row-download dsh-ssh-context-action" draggable={false} href={fileUrl(entry.path)} download={entry.name} aria-label={t('sftp-client.downloadEntry', [entry.name])} title={t('sftp-client.downloadEntry', [entry.name])} onClick={trackDownloadClick}><IconDownloadOutline16 size={14} /></a>}
                 {deletion !== undefined && <button type="button" className="dsh-ssh-sftp-row-delete dsh-ssh-context-action" draggable={false} aria-label={t("client.delete2", [entry.name])} title={t("client.delete2", [entry.name])} onClick={event => { event.stopPropagation(); setDeleteTarget(entry) }}><IconTrashOutline16 size={14} /></button>}
@@ -454,10 +456,6 @@ function formatBytes(value: number): string {
   let unit = 0
   while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1 }
   return `${size >= 10 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`
-}
-
-function formatFileTime(value: number): string {
-  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(value)
 }
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
