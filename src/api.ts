@@ -1375,7 +1375,8 @@ function assertProfileEndpointAvailable(profiles: readonly SshProfile[], candida
 }
 
 async function streamSftpFile(res: ServerResponse, url: URL, runtime: SshApiRuntime, profileId: string, requestedPath: string): Promise<void> {
-  const file = await openSftpFile(runtime.connector, profileId, requestedPath)
+  const concurrency = effectiveTransferConcurrency(runtime.store.settings().sftpDownloadConcurrency, defaultDownloadConcurrency)
+  const file = await openSftpFile(runtime.connector, profileId, requestedPath, undefined, concurrency)
   const filename = file.path.replaceAll('\\', '/').split('/').at(-1) || 'download'
   res.statusCode = 200
   res.setHeader('Cache-Control', 'private, no-store')

@@ -40,12 +40,12 @@ try {
   const connector = { connect(_id, signal) { return new Promise((resolve, reject) => {
     const client = new Client()
     const abort = () => client.destroy(); signal?.addEventListener('abort', abort, { once: true })
-    client.once('error', reject); client.once('ready', () => { client.setNoDelay(true); resolve({ client, close() { signal?.removeEventListener('abort', abort); client.end() } }) })
+    client.once('error', reject); client.once('ready', () => { resolve({ client, close() { signal?.removeEventListener('abort', abort); client.end() } }) })
     client.connect({ host: '127.0.0.1', port: server.address().port, username: 'fixture', password: 'local-test', readyTimeout: 10000 })
   }) } }
   const endpoint = { id: 'sftp:fixture', kind: 'sftp', protocol: 'sftp', name: 'Fixture', address: 'loopback', initialPath: '/fixture' }
   downloads = new SessionFileDownloads({ connect: (_id, signal) => openSftpFileSystemSession(connector, 'fixture', endpoint, signal) }, () => currentConcurrency)
-  for (const concurrency of [1, 4, 8, 16]) {
+  for (const concurrency of [1, 2, 4, 8, 16]) {
     currentConcurrency = concurrency
     const started = performance.now()
     const result = await downloads.download({ endpointId: endpoint.id, remotePath: '/fixture/source.bin', sessionDirectory: root, localPath: `download-${concurrency}.bin` }, new AbortController().signal, () => {})
@@ -54,7 +54,7 @@ try {
     results.push({ concurrency, bytes: saved.length, sha256: hash, seconds: Number(((performance.now() - started) / 1000).toFixed(3)) })
     console.log(`PASS: real SSH/SFTP download, concurrency=${concurrency}, ${saved.length} bytes, SHA256 matches`)
   }
-  assert.equal((await readdir(root)).length, 4); assert.deepEqual(errors, [])
+  assert.equal((await readdir(root)).length, 5); assert.deepEqual(errors, [])
   console.log(JSON.stringify({ realSshSftp: true, loopbackOnly: true, results, stagingAndHandlesClean: true }))
 } finally {
   clearTimeout(watchdog); downloads?.close(); for (const peer of peers) peer.end()

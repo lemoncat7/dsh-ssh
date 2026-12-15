@@ -121,9 +121,7 @@ class ReusableSftpSession implements RemoteFileSystemSession {
   download(requestedPath: string, destination: Writable, signal?: AbortSignal, options?: { size: number; concurrency: number }): Promise<void> {
     return this.run(async () => {
       const resolved = await realpath(this.sftp, expandHome(requestedPath, this.home))
-      const source = options && options.concurrency > 1 && options.size > 32 * 1024
-        ? readSftpDownload(this.sftp, resolved, options.size, options.concurrency, signal)
-        : createSftpReadStream(this.sftp, resolved)
+      const source = downloadStream(this.connection, this.sftp, resolved, signal, options)
       await pipeline(source, destination, { signal })
     }, signal)
   }
@@ -294,6 +292,7 @@ export async function openSftpFile(
   profileId: string,
   requestedPath: string,
   signal?: AbortSignal,
+  concurrency = 1,
 ): Promise<SftpFileHandle> {
   signal?.throwIfAborted()
   const connection = await connector.connect(profileId, signal)
@@ -303,7 +302,7 @@ export async function openSftpFile(
     const resolved = await realpath(sftp, requestedPath)
     const attributes = await stat(sftp, resolved)
     if ((attributes.mode & 0o170000) !== 0o100000) throw new Error('SFTP path is not a regular file')
-    const stream = createSftpReadStream(sftp, resolved)
+    const stream = downloadStream(connection, sftp, resolved, signal, { size: attributes.size, concurrency })
     let closed = false
     const close = (): void => {
       if (closed) return
@@ -510,6 +509,16 @@ function isSftpPathMissing(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const value = error as { code?: unknown; status?: unknown }
   return value.status === 404 || value.code === 2 || value.code === '2' || value.code === 'ENOENT'
+}
+
+function downloadStream(connection: ManagedSshConnection, sftp: SFTPWrapper, path: string, signal?: AbortSignal, options?: { size: number; concurrency: number }): Readable {
+  // Send small READ requests without waiting for TCP acknowledgments, even
+  // when ssh2 needs multiple requests for one chunk of a serial stream.
+  if (options) connection.client.setNoDelay?.(true)
+  if (!options || options.concurrency <= 1 || !Number.isSafeInteger(options.size) || options.size <= 32 * 1024) {
+    return createSftpReadStream(sftp, path)
+  }
+  return readSftpDownload(sftp, path, options.size, options.concurrency, signal)
 }
 
 function createSftpReadStream(sftp: SFTPWrapper, value: string): ReturnType<SFTPWrapper['createReadStream']> {
