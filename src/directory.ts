@@ -46,6 +46,12 @@ export async function setSessionDirectory(
   if (injection === undefined || !injection.profileIds.includes(profileId)) {
     throw Object.assign(new Error('SSH profile is not injected into this DSH session'), { status: 403 })
   }
+  const lease = store.subagents?.signal(sessionId, 'sftp:' + profileId)
+  if (lease) {
+    const cwd = await resolveRemoteDirectory(connector, profileId, requested, signal ? AbortSignal.any([lease, signal]) : lease)
+    store.subagents.setDirectory(sessionId, profileId, cwd, lease)
+    return cwd
+  }
   const initialWorkspace = injection.mountMode === 'inherit' ? store.workspaceMounts(sessionId) : undefined
   const cwd = await resolveRemoteDirectory(connector, profileId, requested, signal)
   await store.update(state => {

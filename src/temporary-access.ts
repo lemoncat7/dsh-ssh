@@ -84,19 +84,44 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
     }),
     ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') { const turn=turns.get(agent.session.id)?.turn;if(turn!==undefined)scopes.finishTurn(agent.session.id,turn);turns.delete(agent.session.id);tasks.revokeSession(agent.session.id);scopes.prune() } }),
     ctx.on('agent/error', ({ agent }) => { turns.delete(agent.session.id); for(const key of pending.keys())if(key.startsWith(agent.session.id+':'))pending.delete(key); tasks.revokeSession(agent.session.id, true);scopes.revoke(agent.session.id) }),
-    ctx.on('agent/disposed', ({ agent }) => { turns.delete(agent.session.id); for(const key of pending.keys())if(key.startsWith(agent.session.id+':'))pending.delete(key); tasks.revokeSession(agent.session.id, true);scopes.revoke(agent.session.id) }),
-    listen('subagent/start',info=>{
-      if(info.local===false||typeof info.id!=='string'||typeof info.runId!=='string')return
-      if(access(info.id))return // An explicit child configuration wins over inherited access.
-      const registry=ctx.get('agents') as {get?:(id:string)=>{session:{header:{parentSession?:string}}}}|undefined
-      const parent=registry?.get?.(info.id)?.session.header.parentSession
-      if(!parent)return
-      const turn=turns.get(parent)?.turn??-1
-      for(const profileId of access(parent)?.profileIds??[]){const profile=store.profile(profileId);if(profile&&commandAuthorized(access(parent),profile)&&!scopes.signal(parent,turn,profile))scopes.grant(parent,turn,profile,()=>commandAuthorized(access(parent),profile))}
-      scopes.childStart(parent,turn,info.id,info.runId,info.provider==='partner-background')
-      if(turn<0)scopes.finishTurn(parent,turn)
+    ctx.on('agent/disposed', ({ agent }) => {
+      const id = agent.session.id
+      store.subagents?.end(id, undefined, agent)
+      turns.delete(id)
+      for (const key of pending.keys()) if (key.startsWith(id + ':')) pending.delete(key)
+      tasks.revokeSession(id, true)
+      scopes.revoke(id)
     }),
-    listen('subagent/end',info=>{if(typeof info.id==='string'&&typeof info.runId==='string')scopes.childEnd(info.id,info.runId)}),
+    listen('subagent/start', info => {
+      if (info.local === false || typeof info.id !== 'string' || !info.id || typeof info.runId !== 'string' || !info.runId) return
+      const child = ctx.get('agents')?.get(info.id)
+      const header = child?.session.header
+      const parent = header?.parentSession
+      if (!child || child.session.id !== info.id || !parent || parent === info.id
+        || (info.parentSessionId !== undefined && info.parentSessionId !== parent)) return
+      if (store.ownInjection(info.id)) return // Even an explicitly empty configuration wins.
+      const turn = turns.get(parent)?.turn ?? -1
+      if (header.origin === 'subagent') {
+        // A mount must never also become a one-shot command lease, especially in terminal mode.
+        if (info.local !== true) return
+        store.subagents.start(child, info.id, info.runId, parent)
+      } else {
+        // Legacy background providers without a native child header retain command-only behavior.
+        for (const profileId of access(parent)?.profileIds ?? []) {
+          const profile = store.profile(profileId)
+          if (profile && commandAuthorized(access(parent), profile) && !scopes.signal(parent, turn, profile)) {
+            scopes.grant(parent, turn, profile, () => commandAuthorized(access(parent), profile))
+          }
+        }
+      }
+      scopes.childStart(parent, turn, info.id, info.runId, info.provider === 'partner-background')
+      if (turn < 0) scopes.finishTurn(parent, turn)
+    }),
+    listen('subagent/end', info => {
+      if (typeof info.id !== 'string' || typeof info.runId !== 'string') return
+      store.subagents.end(info.id, info.runId)
+      scopes.childEnd(info.id, info.runId)
+    }),
     ...(typeof store.subscribe==='function'?[store.subscribe(()=>scopes.prune())]:[]),
     ctx.provide('dshSshTemporaryAccess', { bind: tasks.bind.bind(tasks) }),
   ]
@@ -125,6 +150,11 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       const mounted=commandAuthorized(access(id),profile)
       const inherited=scopes.signal(id,current.turn,profile)||tasks.signal(id,profile)
       if(target?tasks.granted(target,profile,id):mounted||inherited||current.grants.get(profile.id)===identity)return JSON.stringify({granted:true,mode:!target&&mounted?'mount':'temporary',profileId:profile.id,...(target?{taskId:target.taskId,companion:target.companionName}:{}),authorization:'existing-scope',...(!target&&mounted?mountedExecution(access(id)):{tool:'ssh_temporary_exec'})})
+      // A fork can contain old human messages. Never turn that history into fresh consent.
+      if (exec.agent.session.header?.origin === 'subagent') {
+        return JSON.stringify({ granted: false, code: 'SSH_PARENT_AUTHORIZATION_REQUIRED',
+          instruction: '当前子任务没有这项授权。请将限制告知主会话，由主会话确认后重新委派，不要在子任务中申请新权限。' })
+      }
       for (const [key, item] of pending) if (item.expiresAt <= Date.now()) pending.delete(key)
       const human=humanAuthorizationContext(exec.agent.session.snapshotEvents(),current.turn)
       const key=id+':'+(human?.actor??'unknown'),previous=pending.get(key)
@@ -184,12 +214,13 @@ export function registerTemporaryAccess(ctx: Context, store: SshStore, connector
       const mounted=profile&&commandAuthorized(mountedAccess,profile)
       if (!current || current.signal.aborted || exec.signal.aborted || !profile || (current.grants.get(profile.id) !== fingerprint(profile) && !taskSignal && !mounted)) throw new Error('没有有效的本轮或本任务临时授权，请先通过 ssh_request_temporary_access 核验用户授意。')
       const temporary=current.grants.get(profile.id)===fingerprint(profile)||taskSignal
-      if(!temporary&&mounted&&mountedAccess?.permission==='terminal')throw new Error('该主机已挂载，当前会话配置为终端控制。请通过 ssh_terminal_open 和 ssh_terminal_send/read 执行；挂载授权不能用于 ssh_temporary_exec，无需再次申请授权。')
+      const borrowedTerminal = exec.agent && store.subagents?.has(exec.agent.session.id) && mountedAccess?.profileIds.includes(profile.id)
+      if (mountedAccess?.permission === 'terminal' && (borrowedTerminal || !temporary && mounted)) throw new Error('该主机已挂载，当前会话配置为终端控制。请通过 ssh_terminal_open 和 ssh_terminal_send/read 执行；挂载授权不能用于 ssh_temporary_exec，无需再次申请授权。')
       if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 100000) throw new Error('无效命令。')
       const settings = store.settings(), timeout = args.timeoutMs ?? settings.defaultCommandTimeoutMs
       if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1000 || timeout > 300000) throw new Error('timeoutMs 必须为 1000–300000。')
       return JSON.stringify(await executeSshCommand(connector, profile.id, args.command, timeout, settings.maxOutputChars, AbortSignal.any([exec.signal, current.signal, ...(taskSignal ? [taskSignal] : [])]), normalizeRemoteDirectory(args.cwd ?? (mounted?mountedAccess?.workingDirectories?.[profile.id]:undefined) ?? '~'),profile.rawCommand===true))
     },
   })))
-  return () => { turns.clear(); pending.clear(); tasks.clear();scopes.clear(); for (const dispose of disposers.reverse()) dispose() }
+  return () => { store.subagents?.clear(); turns.clear(); pending.clear(); tasks.clear();scopes.clear(); for (const dispose of disposers.reverse()) dispose() }
 }

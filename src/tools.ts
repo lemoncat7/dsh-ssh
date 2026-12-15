@@ -272,7 +272,8 @@ function installModeToolVisibility(ctx: Context, store: SshStore): () => void {
     const dispose = agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
       await ensureInheritedAccess(agent)
       const result = await next()
-      applyModeToolVisibility(result, store.injection(agent.session.id)?.permission)
+      const access = store.injection(agent.session.id)
+      applyModeToolVisibility(result, access?.profileIds.length ? access.permission : undefined, agent.session.header?.origin === 'subagent', !!access?.fileEndpointIds.length)
       return result
     })
     attached.set(agent, dispose)
@@ -295,10 +296,12 @@ function installModeToolVisibility(ctx: Context, store: SshStore): () => void {
   }
 }
 
-function applyModeToolVisibility(assembly: PromptPresentation, permission: 'exec' | 'terminal' | undefined): void {
+function applyModeToolVisibility(assembly: PromptPresentation, permission: 'exec' | 'terminal' | undefined, child: boolean, files: boolean): void {
+  const unmounted = child ? 'no mounted SSH host; check existing task access with ssh_request_temporary_access before reporting missing access to the parent' : 'no mounted host; temporary access requires current human consent'
+  const delegation = child ? ' Use ssh_list for mounted hosts and working directories when available. Use only your own terminal IDs. Do not request new permissions in a child session.' : ''
   assembly.contexts.push({
     name: 'dsh-ssh:permission-mode',
-    text: `Use the ssh entry for all SSH and FTP/SFTP operations: list → describe → call. Operation names are not standalone tools. Current SSH mode: ${permission === 'terminal' ? 'terminal control; keep the returned terminalId for subsequent send/read operations' : permission === 'exec' ? 'one-shot commands' : 'no mounted host; temporary access requires current human consent'}. Discovery never grants access.`,
+    text: `Use the ssh entry for all SSH and FTP/SFTP operations: list → describe → call. Operation names are not standalone tools. Current SSH mode: ${permission === 'terminal' ? 'terminal control; keep the returned terminalId for subsequent send/read operations' : permission === 'exec' ? 'one-shot commands' : unmounted}. Discovery never grants access.${delegation}${child && files ? ' Use file_endpoint_list for granted SFTP/FTP endpoints.' : ''}`,
   })
 }
 

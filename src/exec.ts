@@ -27,6 +27,7 @@ export async function executeSshCommand(
   const startedAt = Date.now()
   const connection = await connector.connect(profileId, signal)
   try {
+    signal?.throwIfAborted()
     return await execAndCollect(
       connection.client,
       raw || cwd === '~' ? command : `${directoryPrelude(cwd)} && ${command}`,
@@ -110,7 +111,8 @@ function collect(
     channel.once('exit', (code: number | undefined, signalName: string | undefined) => { exitCode = code ?? null; exitSignal = signalName ?? null })
     channel.once('close', finish)
     channel.once('error', fail)
-    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
+    else signal?.addEventListener('abort', abort, { once: true })
   })
 }
 

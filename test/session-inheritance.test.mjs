@@ -58,7 +58,7 @@ test('a regular fork inherits SSH and file-transfer access before prompt assembl
   assert.deepEqual(assembly.tools.map(tool => tool.name), ['ssh'])
 })
 
-test('subagent lineage does not inherit user-granted session access', async t => {
+test('a subagent header alone does not grant persistent or runtime access', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-ssh-subagent-inheritance-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const store = await SshStore.open(join(directory, 'state.json'), { allowPublicBind: false, defaultCommandTimeoutMs: 30_000, maxOutputChars: 32_000 })

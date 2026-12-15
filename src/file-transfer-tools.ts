@@ -115,10 +115,12 @@ function transferStartTool(store: SshStore, transfers: FileTransferManager): Too
     if (!Array.isArray(args.sourcePaths) || args.sourcePaths.length < 1 || args.sourcePaths.length > 100) throw new Error('sourcePaths must contain 1-100 paths')
     const conflict = args.conflictPolicy === undefined ? 'fail' : text(args.conflictPolicy, 'conflictPolicy', 16)
     if (conflict !== 'fail' && conflict !== 'skip' && conflict !== 'overwrite' && conflict !== 'rename') throw new Error('invalid conflictPolicy')
+    const leases = [sourceEndpointId, destinationEndpointId]
+      .map(id => store.subagents?.signal(owner.session.id, id)).filter(signal => signal !== undefined)
     return json(transfers.start(owner.session.id, {
       sourceEndpointId, sourcePaths: args.sourcePaths.map((value, index) => rawText(value, `sourcePaths[${index}]`, 4096)),
       destinationEndpointId, destinationDirectory: rawText(args.destinationDirectory, 'destinationDirectory', 4096), conflictPolicy: conflict as TransferConflictPolicy,
-    }))
+    }, leases.length ? AbortSignal.any(leases) : undefined))
   })
 }
 

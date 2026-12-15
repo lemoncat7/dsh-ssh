@@ -14,9 +14,9 @@ export function sshOperation(exec: Pick<ToolExecution, 'name' | 'arguments'>): {
     ? { name: args.tool, arguments: args.arguments ?? {} } : { name: '', arguments: {} }
 }
 
-function allowed(name: string, store: SshStore, sessionId: string): boolean {
+function allowed(name: string, access: ReturnType<SshStore['injection']>, delegated: boolean): boolean {
+  if (delegated && name.startsWith('ssh_forward_')) return false
   if (name === 'ssh_request_temporary_access' || name === 'ssh_temporary_exec' || PROFILE_CREATION_TOOLS.has(name)) return true
-  const access = store.injection(sessionId)
   if (name.startsWith('file_')) {
     if (!access?.fileEndpointIds?.length) return false
     return !['file_transfer_start', 'file_transfer_cancel', 'file_download_to_local', 'file_upload_from_local'].includes(name)
@@ -43,7 +43,10 @@ export function sshEntry(store: SshStore, operations: ReadonlyMap<string, ToolDe
     execute: async (args, exec) => {
       exec.signal.throwIfAborted()
       if (!exec.agent) throw new Error('SSH requires an owning DSH session')
-      const visible = [...operations.values()].filter(tool => allowed(tool.name, store, exec.agent!.session.id))
+      const sessionId = exec.agent.session.id
+      const access = store.injection(sessionId)
+      const delegated = store.subagents?.has(sessionId) ?? false
+      const visible = [...operations.values()].filter(tool => allowed(tool.name, access, delegated))
       if (args.action === 'list') return JSON.stringify({ operations: visible.map(tool => ({ name: tool.name, summary: tool.description.split(/\.\s/)[0] })), next: 'Use action=describe with a tool name, then action=call with its arguments. Unlisted operations require the relevant session access.' })
       if (!args.tool || !operations.has(args.tool)) throw new Error('Unknown SSH operation; use action=list first')
       const tool = operations.get(args.tool)!
@@ -53,7 +56,11 @@ export function sshEntry(store: SshStore, operations: ReadonlyMap<string, ToolDe
       // validated again here, followed by live host/endpoint/owner checks.
       // The host gates the visible entry call; plugin approval hooks decode
       // this exact operation without replacing its registry-owned identity.
-      return String(await tool.execute(args.arguments ?? {}, exec))
+      // Bind in-flight calls to the affected endpoint, without interrupting unrelated hosts.
+      const input = args.arguments as { profileId?: string; endpointId?: string } | undefined
+      const id = tool.name.startsWith('file_') ? input?.endpointId : input?.profileId
+      const lease = delegated && typeof id === 'string' && store.subagents.signal(sessionId, (tool.name.startsWith('file_') ? '' : 'sftp:') + id.trim())
+      return String(await tool.execute(args.arguments ?? {}, lease ? { ...exec, signal: AbortSignal.any([exec.signal, lease]) } : exec))
     },
   })
 }

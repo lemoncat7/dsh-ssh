@@ -8,11 +8,16 @@ on:
       - src/tool-entry.ts
       - src/tools.ts
       - src/store.ts
+      - src/subagent-mounts.ts
+      - src/directory.ts
+      - src/file-transfer-tools.ts
+      - src/file-transfer-manager.ts
       - src/session-defaults.ts
       - test/chat-authorization.test.mjs
       - test/temporary-access.test.mjs
       - test/tool-entry.test.mjs
       - test/session-inheritance.test.mjs
+      - test/subagent-mounts.test.mjs
       - package.json
       - package-lock.json
       - .github/workflows/ssh-authorization.yml
@@ -24,11 +29,16 @@ on:
       - src/tool-entry.ts
       - src/tools.ts
       - src/store.ts
+      - src/subagent-mounts.ts
+      - src/directory.ts
+      - src/file-transfer-tools.ts
+      - src/file-transfer-manager.ts
       - src/session-defaults.ts
       - test/chat-authorization.test.mjs
       - test/temporary-access.test.mjs
       - test/tool-entry.test.mjs
       - test/session-inheritance.test.mjs
+      - test/subagent-mounts.test.mjs
       - package.json
       - package-lock.json
       - .github/workflows/ssh-authorization.yml
@@ -55,4 +65,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: node --test test/chat-authorization.test.mjs test/temporary-access.test.mjs test/tool-entry.test.mjs test/session-inheritance.test.mjs
+      - run: node --test test/chat-authorization.test.mjs test/temporary-access.test.mjs test/tool-entry.test.mjs test/session-inheritance.test.mjs test/subagent-mounts.test.mjs

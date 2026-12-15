@@ -46,7 +46,8 @@ export class FileTransferManager {
 
   constructor(private readonly files: RemoteFileSystems, private readonly concurrency = 2, private readonly historyLimit = 250) {}
 
-  start(ownerId: string, request: TransferRequest): TransferJobView {
+  start(ownerId: string, request: TransferRequest, lifetime?: AbortSignal): TransferJobView {
+    lifetime?.throwIfAborted()
     if (this.closed) throw Object.assign(new Error('file transfer service is closed'), { status: 503 })
     validateRequest(request)
     this.pruneHistory()
@@ -58,6 +59,11 @@ export class FileTransferManager {
     let finish!: () => void
     const finished = new Promise<void>(resolve => { finish = resolve })
     this.jobs.set(id, { view, controller: new AbortController(), finished, finish })
+    if (lifetime) {
+      const cancel = (): void => { if (this.jobs.has(id)) this.cancel(id, ownerId) }
+      lifetime.addEventListener('abort', cancel, { once: true })
+      void finished.then(() => lifetime.removeEventListener('abort', cancel))
+    }
     this.queue.push(id)
     this.emit(view)
     this.drain()

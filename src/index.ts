@@ -67,7 +67,7 @@ export function apply(context: Context, config: SshConfig): void {
       return access?.permission === 'terminal' && access.profileIds.includes(profileId)
     })
     const revokeTerminals = (): void => { void aiTerminals.revokeUnauthorized().catch(error => ctx.logger.warn(error)) }
-    const unsubscribe = store.subscribe(revokeTerminals)
+    const unsubscribe = store.subscribeWorkspaceRevision(revokeTerminals)
     const workspaceScope = ctx.inject?.(['workspaceRegistry'], runtime => {
       workspaceRegistry = runtime.get('workspaceRegistry') as WorkspaceRegistry
       store.markWorkspaceChanged()

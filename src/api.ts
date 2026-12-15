@@ -713,6 +713,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       return sendJson(res, 200, sessionAccessView(runtime.store, sessionId, url.searchParams.get('defaults') === '1'))
     }
     const sessionId = segments[1]
+    if (sessionId && method === 'PUT' && runtime.store.subagents?.has(sessionId)) {
+      throw httpError(409, '子智能体运行期间沿用主会话的挂载，请在主会话管理挂载。')
+    }
     if (sessionId !== undefined && method === 'PUT' && segments[2] === 'mount-mode' && segments.length === 3) {
       requireMutationHeader(req)
       const body = await readObject(req)
@@ -807,6 +810,10 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     }
     if (sessionId !== undefined && method === 'DELETE' && segments.length === 2) {
       requireMutationHeader(req)
+      if (runtime.store.subagents?.has(sessionId)) {
+        runtime.store.subagents.end(sessionId)
+        return sendJson(res, 204, undefined)
+      }
       await runtime.store.update(state => {
         state.injections = state.injections.filter(item => item.sessionId !== sessionId)
         if (runtime.store.workspaceId(sessionId)) state.injections.push(newSessionAccess(sessionId, state.settings))

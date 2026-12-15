@@ -5,11 +5,13 @@ import type { CredentialEntry, ForwardRule, FtpProfile, ProxyEntry, RemoteProjec
 import { mountedProjects } from './project-mounts.js'
 import { parseGroupProxy } from './group-proxy.js'
 import { fileEndpointIds } from './file-access-policy.js'
+import { SubagentMounts } from './subagent-mounts.js'
 import { newSessionAccess } from './session-defaults.js'
 
 export type SessionWorkspaceResolver = (sessionId: string) => string | undefined
 
 export class SshStore {
+  readonly subagents = new SubagentMounts(this)
   private revision = randomBytes(16).toString('hex')
   workspaceRevision(): string { return this.revision }
   private lastBrowsingCheck = ''
@@ -31,6 +33,7 @@ export class SshStore {
   }
   private readonly revisionListeners = new Set<(revision: string) => void>()
   markWorkspaceChanged(): void {
+    this.subagents.refresh()
     this.revision = randomBytes(16).toString('hex')
     for (const listener of this.revisionListeners) {
       try { listener(this.revision) } catch { /* A disconnected UI cannot interrupt a durable update. */ }
@@ -87,6 +90,11 @@ export class SshStore {
   }
 
   injection(sessionId: string, state = this.state): SessionInjection | undefined {
+    return this.ownInjection(sessionId, state) ?? (state === this.state ? this.subagents.get(sessionId) : undefined)
+  }
+
+  /** Persistent session and workspace grants only. Never use borrowed grants to initialize a write. */
+  ownInjection(sessionId: string, state = this.state): SessionInjection | undefined {
     const stored = state.injections.find(item => item.sessionId === sessionId)
     const workspace = this.workspaceMounts(sessionId, state)
     if (!stored && !workspace?.profileIds.length) return undefined
