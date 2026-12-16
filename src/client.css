@@ -634,12 +634,12 @@ body[data-ds-dark-theme] :is(
 }
 .dsh-ssh-toolbar {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr);
+  grid-template-columns: minmax(200px, 1fr) auto 1fr;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   min-height: 62px;
   margin: 10px 12px 0;
-  padding: 0 20px;
+  padding: 8px 20px;
   border: 1px solid var(--ssh-glass-border);
   border-radius: 18px;
   background: var(--ssh-chrome-surface);
@@ -656,6 +656,7 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-brand-glyph {
   display: grid;
   place-items: center;
+  flex: none;
   width: 30px;
   height: 30px;
   border: 1px solid color-mix(in srgb, var(--ssh-accent) 22%, transparent);
@@ -665,7 +666,14 @@ body[data-ds-dark-theme] :is(
 }
 .dsh-ssh-brand > span:last-child {
   display: grid;
+  min-width: 0;
   gap: 1px;
+  white-space: nowrap;
+}
+.dsh-ssh-brand strong,
+.dsh-ssh-brand small {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dsh-ssh-brand strong {
   font-size: 14px;
@@ -677,6 +685,9 @@ body[data-ds-dark-theme] :is(
 }
 .dsh-ssh-segments {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--ssh-glass-border);
@@ -690,6 +701,9 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-segments button {
   position: relative;
   isolation: isolate;
+  flex: none;
+  text-align: center;
+  white-space: nowrap;
   min-width: 74px;
   height: 28px;
   padding: 0 12px;
@@ -1956,9 +1970,22 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-form .dsh-ssh-inline-error {
   margin: 0;
 }
-@container dsh-ssh-workspace (max-width: 1120px) {
+/* Let the complete tab strip move below the title when it no longer fits. */
+@container dsh-ssh-workspace (max-width: 1280px) {
   .dsh-ssh-toolbar {
-    grid-template-columns: 1fr auto auto;
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .dsh-ssh-brand {
+    flex: 1 1 200px;
+  }
+  .dsh-ssh-segments {
+    margin-inline: auto;
+  }
+}
+@container dsh-ssh-workspace (max-width: 1120px) {
+  .dsh-ssh-brand {
+    flex-basis: auto;
   }
   .dsh-ssh-brand small {
     display: none;
@@ -1966,27 +1993,15 @@ body[data-ds-dark-theme] :is(
 }
 @container dsh-ssh-workspace (max-width: 820px) {
   .dsh-ssh-toolbar {
-    grid-template-columns: 1fr auto;
-    gap: 8px;
-    padding: 0 12px;
+    padding-inline: 12px;
   }
   .dsh-ssh-segments {
-    grid-row: 2;
-    grid-column: 1/-1;
-    margin-bottom: 8px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .dsh-ssh-segments::-webkit-scrollbar {
-    display: none;
+    width: 100%;
   }
   .dsh-ssh-segments button {
     min-width: 72px;
     height: 36px;
-    flex: none;
-  }
-  .dsh-ssh-toolbar {
-    padding-top: 8px;
+    flex-grow: 1;
   }
   .dsh-ssh-content-heading {
     align-items: flex-start;

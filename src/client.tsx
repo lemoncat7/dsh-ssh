@@ -69,7 +69,7 @@ import { FileTransferWorkspace } from './file-transfer-workspace.js'
 import fileTransferCss from './file-transfer-workspace.css'
 import { createDockedPanel, supportsDockedPanels } from './docked-panel-compat.js'
 import { registerMainPanel } from './main-panel-compat.js'
-import { dismissWorkbenchSidebar, observeWorkbenchClearance } from './workbench-layout.js'
+import { dismissWorkbenchSidebar, observeActiveTab, observeWorkbenchClearance } from './workbench-layout.js'
 
 const PLUGIN_ID = '@lemoncat7/dsh-ssh'
 const STYLE_ID = `${PLUGIN_ID}/client`
@@ -364,7 +364,8 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
 }
 
 function RemoteWorkspace(props: ConversationProps & { controller: RemoteController }): JSX.Element {
-  useSshLocale()
+  const locale = useSshLocale()
+  const tabsRef = useRef<HTMLElement>(null)
   const toolbarGlow = useBorderGlowSurface<HTMLElement>()
   useLayoutEffect(() => {
     const toolbar = toolbarGlow.ref.current
@@ -385,6 +386,9 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
   type Page = 'hosts' | 'workspace' | 'transfer' | 'forwards' | 'vault' | 'proxies' | 'settings' | 'sync' | 'commands'
   const [view, setView] = useState<Page>(() => { const stored = readTerminalStorage('dsh-ssh:page:v2:' + scope); return ['hosts', 'workspace', 'transfer', 'forwards', 'vault', 'proxies', 'settings', 'sync', 'commands'].includes(stored) ? stored : 'hosts' })
   useEffect(() => { writeTerminalStorage('dsh-ssh:page:v2:' + scope, view) }, [scope, view])
+  useLayoutEffect(() => {
+    if (tabsRef.current) return observeActiveTab(tabsRef.current)
+  }, [view, locale])
   const [openRequest, setOpenRequest] = useState<OpenTerminalRequest>()
   const openSerial = useRef(0)
   const openTerminal = (next: RemoteTarget): void => { setTarget(next); setOpenRequest({ serial: ++openSerial.current, target: next }); setView('workspace') }
@@ -454,9 +458,15 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
     initialHostChosen.current = true
   }, [access.loading, access.value, profiles])
   const currentWorkspaceId = workspaceList.items.find((item: WorkspaceView) => sessionId !== undefined && item.sessionIds.includes(sessionId))?.workspaceId
+  const subtitle = view === 'workspace' ? t('desk.openTerminals') : view === 'transfer' ? 'FTP · FTPS · SFTP'
+    : selected === undefined ? t("client.selectAHost") : `${selected.username}@${selected.host}`
   const toolbar = <header ref={toolbarGlow.ref} onPointerMove={toolbarGlow.onPointerMove} onPointerLeave={toolbarGlow.onPointerLeave} className="dsh-ssh-toolbar dsh-ssh-border-surface">
-      <div className="dsh-ssh-brand"><button type="button" className="dsh-ssh-icon-button" aria-label={t("client.backToSession")} title={t("client.backToSession")} onClick={() => props.controller.close()}><IconChevronLeftOutline14 size={15} /></button><span className="dsh-ssh-brand-glyph"><ServerGlyph /></span><span><strong>{t("client.sshWorkbench")}</strong><small>{view === 'workspace' ? t('desk.openTerminals') : view === 'transfer' ? 'FTP · FTPS · SFTP' : selected === undefined ? t("client.selectAHost") : `${selected.username}@${selected.host}`}</small></span></div>
-      <nav className="dsh-ssh-segments" role="tablist" aria-label={t("client.sshWorkbenchView")}>
+      <div className="dsh-ssh-brand">
+        <button type="button" className="dsh-ssh-icon-button" aria-label={t("client.backToSession")} title={t("client.backToSession")} onClick={() => props.controller.close()}><IconChevronLeftOutline14 size={15} /></button>
+        <span className="dsh-ssh-brand-glyph"><ServerGlyph /></span>
+        <span><strong>{t("client.sshWorkbench")}</strong><small title={subtitle}>{subtitle}</small></span>
+      </div>
+      <nav ref={tabsRef} className="dsh-ssh-segments" role="tablist" aria-label={t("client.sshWorkbenchView")}>
         <Segment active={view === 'hosts'} onClick={() => setView('hosts')}>{t('remote-workspace-tree.hostsProjects')}</Segment>
         <Segment active={view === 'workspace'} onClick={() => setView('workspace')}>{t("client.terminalsFiles")}</Segment>
         <Segment active={view === 'transfer'} onClick={() => { setTransferMounted(true); setView('transfer') }}>{t("client.fileTransfer")}</Segment>

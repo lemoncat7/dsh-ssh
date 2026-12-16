@@ -7,6 +7,7 @@ import { TerminalSession } from './terminal-session.js'
 import { ProfileSftpPane } from './sftp-client.js'
 import { ResizableSplit } from './resizable-split.js'
 import { useResponsiveSftp } from './use-responsive-sftp.js'
+import { observeActiveTab } from './workbench-layout.js'
 import { IconFolderOpenOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SplitIcon } from './split-icon.js'
 import { HostSelect } from './host-select.js'
@@ -40,18 +41,7 @@ export function TerminalDesk({ scope, profiles, active, request, onManage }: { s
     : `${profiles.find(p => p.id === tab.profileId)?.name ?? t('desk.unavailableHost')} · ${tab.label ?? (tab.path === '~' ? 'shell' : tab.path)}`
   const showFiles = !isTemporary && (filesOnly || !filesHidden)
   useLayoutEffect(() => {
-    const list = tabsRef.current
-    if (!list || !active) return
-    const reveal = (): void => {
-      const selected = list.querySelector<HTMLElement>('.is-active')
-      if (!selected || !list.clientWidth) return
-      const row = list.getBoundingClientRect(), tab = selected.getBoundingClientRect()
-      if (tab.left < row.left) list.scrollLeft += tab.left - row.left
-      else if (tab.right > row.right) list.scrollLeft += Math.min(tab.right - row.right, tab.left - row.left)
-    }
-    reveal()
-    const observer = new ResizeObserver(reveal); observer.observe(list)
-    return () => observer.disconnect()
+    if (active && tabsRef.current) return observeActiveTab(tabsRef.current)
   }, [state.activeId, active])
   useEffect(() => {
     if (!request || handled.current === request.serial) return

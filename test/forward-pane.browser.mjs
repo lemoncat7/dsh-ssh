@@ -10,6 +10,52 @@ import { createServer } from 'node:http'
 const { chromium } = await import(process.env.DSH_PLAYWRIGHT_MODULE ?? 'playwright')
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-forward-browser-'))
+
+async function checkWorkbenchToolbar(page) {
+  // Resize the panel inside a wide host, including space reserved for the sidebar toggle.
+  for (const lang of ['en', 'zh']) {
+    await page.evaluate(locale => window.setWorkspaceLocale(locale), lang)
+    for (const [width, clearance] of [[1281, 0], [1121, 44], [1024, 0], [1024, 112], [850, 0], [821, 0], [820, 0], [390, 44], [320, 0]]) {
+      const layout = await page.evaluate(async ([width, clearance]) => {
+        const root = document.getElementById('root')
+        root.style.width = width + 'px'
+        root.style.setProperty('--dsh-frame-leading-clearance', clearance + 'px')
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const bar = document.querySelector('.dsh-ssh-toolbar')
+        const brand = bar.querySelector('.dsh-ssh-brand').getBoundingClientRect()
+        const tabs = bar.querySelector('[role=tablist]')
+        const strip = tabs.getBoundingClientRect()
+        const active = tabs.querySelector('[aria-selected=true]').getBoundingClientRect()
+        const back = bar.querySelector('.dsh-ssh-brand button')
+        const box = back.getBoundingClientRect()
+        const labels = [bar.querySelector('strong'), ...tabs.children]
+        return {
+          stacked: strip.top >= brand.bottom,
+          separate: strip.top >= brand.bottom || strip.left >= brand.right,
+          fits: bar.scrollWidth <= bar.clientWidth && strip.right <= bar.getBoundingClientRect().right,
+          readable: labels.every(label => {
+            const range = document.createRange()
+            range.selectNodeContents(label)
+            return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth
+          }),
+          activeVisible: active.left >= strip.left && active.right <= strip.right,
+          backClickable: box.left >= clearance && back.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+        }
+      }, [width, clearance])
+      const scenario = lang + ' panel=' + width + ' clearance=' + clearance
+      const { stacked, ...checks } = layout
+      assert.deepEqual(checks, { separate: true, fits: true, readable: true, activeVisible: true, backClickable: true }, scenario)
+      if (width <= 850) assert.ok(stacked, scenario)
+      if (width > 1280) assert.ok(!stacked, scenario)
+    }
+    const tabs = page.locator('.dsh-ssh-segments [role=tab]')
+    await tabs.last().click({ trial: true })
+    await tabs.first().click({ trial: true })
+  }
+  await page.evaluate(() => document.getElementById('root').removeAttribute('style'))
+  console.log('PASS workbench toolbar: resizing, sidebar clearance, long host, readable labels and reachable tabs in both languages')
+}
+
 let browser, server, watchdog
 try {
   await build({
@@ -37,14 +83,17 @@ try {
           {id:'other', name:'Other SSH', host:'other.test', port:22, username:'user', tags:[]}
         ];
         if (new URLSearchParams(location.search).has('workspace')) {
+          window.setWorkspaceLocale = sshLocale.setLocale;
           sessionStorage.setItem('dsh-ssh:page:v2:performance', JSON.stringify('forwards'));
           sessionStorage.setItem('dsh-ssh:terminal-desk:v2:performance', JSON.stringify({activeId:1, tabs:
             Array.from({length:8}, (_, index) => ({id:index+1, profileId:'host', path:'~', layout:index+1, focused:index+1,
               panes:[{id:index+1, path:'~', terminalId:'existing-'+index}]}))}));
           const controller = {selected:()=>undefined, subscribe:()=>()=>{}, close(){}};
           window.terminalCursors = [];
-          window.EventSource = class {
+          window.EventSource = class extends EventTarget {
             constructor(url) {
+              super();
+              if (url.endsWith('/workspace-events')) return;
               const cursor = Number(new URL(url).searchParams.get('cursor'));
               window.terminalCursors.push(cursor);
               this.timer = setTimeout(()=>this.onmessage?.({data:JSON.stringify({data:cursor ? 'new output\\r\\n' : 'saved history line\\r\\n'.repeat(2000),cursor:cursor+40000,truncated:false,closed:false})}), 0);
@@ -85,7 +134,7 @@ try {
   const styles = await fs.readFile(path.join(temp, 'fixture.css'))
   server = createServer((req, res) => {
     res.setHeader('content-type', req.url === '/fixture.js' ? 'text/javascript' : req.url === '/fixture.css' ? 'text/css' : 'text/html')
-    res.end(req.url === '/fixture.js' ? bundle : req.url === '/fixture.css' ? styles : '<link rel="stylesheet" href="/fixture.css"><style>body{margin:0}</style><div id="root"></div><script src="/fixture.js"></script>')
+    res.end(req.url === '/fixture.js' ? bundle : req.url === '/fixture.css' ? styles : '<!doctype html><link rel="stylesheet" href="/fixture.css"><style>body{margin:0}</style><div id="root"></div><script src="/fixture.js"></script>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   browser = await chromium.launch({ args: ['--no-sandbox', '--no-proxy-server'] })
@@ -96,7 +145,7 @@ try {
     page.on('pageerror', error => errors.push(error.message))
     let releaseMetadata
     const metadata = new Promise(resolve => { releaseMetadata = resolve })
-    const profiles = [{ id: 'host', name: 'Test SSH', host: 'host.test', username: 'user', port: 22, tags: [], proxy: { type: 'none' }, credential: { configured: true, fields: [], source: 'profile' } }]
+    const profiles = [{ id: 'host', name: 'Test SSH', host: 'long-hostname-for-toolbar-sizing.internal.example.test', username: 'user', port: 22, tags: [], proxy: { type: 'none' }, credential: { configured: true, fields: [], source: 'profile' } }]
     await page.route('**/ssh-local/v1/**', async route => {
       const req = route.request(), pathname = new URL(req.url()).pathname.replace('/ssh-local/v1', '')
       requests.push([req.method(), pathname])
@@ -119,6 +168,7 @@ try {
     assert.equal(requests.some(([method, url]) => method !== 'GET' || url.endsWith('/projects') || url.startsWith('/terminals')), false, 'Entry only reads configuration and forward status')
     assert.equal(requests.filter(([, url]) => url === '/profiles').length, 1, 'Initial refresh and revision check share requests')
     releaseMetadata()
+    await checkWorkbenchToolbar(page)
     await page.getByRole('tab', { name: '终端与文件', exact: true }).click()
     await page.locator('.xterm').first().waitFor()
     await page.waitForFunction(() => document.querySelector('.dsh-ssh-terminal-desk') !== null)
@@ -154,7 +204,7 @@ try {
     let rules = ['host', 'other'].map(profileId => ({ id: profileId, profileId, name: `${profileId} existing rule`, kind: 'local', bindHost: '127.0.0.1', bindPort: 10000, targetHost: '127.0.0.1', targetPort: 80 }))
     let statuses = rules.map(rule => ({ ruleId: rule.id, state: 'stopped', bindHost: rule.bindHost, bindPort: rule.bindPort, connections: 0 }))
     let occupied = true, serial = 0
-    await page.route('**/ssh-local/v1/forwards**', async route => {
+    await page.route(/\/ssh-local\/v1\/forwards(?:\/.*)?$/, async route => {
       const req = route.request(), url = new URL(req.url())
       const parts = url.pathname.split('/').slice(4)
       const ruleIndex = rules.findIndex(rule => rule.id === parts[0])

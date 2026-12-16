@@ -2,6 +2,25 @@ const sidebarSlot = '[data-slot="sidebar"]'
 const conversationSlot = '[data-slot="main.conversation"], [data-slot="conversation"]'
 const leadingSlot = '[data-shell-leading], [data-slot="shell.leading"]'
 
+/** Keep the active tab visible without moving the surrounding workbench. */
+export function observeActiveTab(list: HTMLElement): () => void {
+  const reveal = (): void => {
+    if (!list.clientWidth || list.scrollWidth <= list.clientWidth) return
+    const selected = list.querySelector<HTMLElement>('.is-active')
+    if (!selected) return
+    const row = list.getBoundingClientRect(), tab = selected.getBoundingClientRect()
+    const inset = list.clientLeft + Number.parseFloat(getComputedStyle(list).paddingLeft)
+    const left = tab.left - row.left - inset
+    const right = tab.right - row.right + inset
+    if (left < 0) list.scrollLeft += left
+    else if (right > 0) list.scrollLeft += Math.min(right, left)
+  }
+  reveal()
+  const observer = new ResizeObserver(reveal)
+  observer.observe(list)
+  return () => observer.disconnect()
+}
+
 /** Close an overlay before selecting the main panel. Selection itself can close a host drawer. */
 export function dismissWorkbenchSidebar(trigger: HTMLElement, toggle: () => void): void {
   const drawer = trigger.closest('[data-sidebar-drawer]')
