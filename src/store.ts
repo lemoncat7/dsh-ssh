@@ -7,6 +7,7 @@ import { parseGroupProxy } from './group-proxy.js'
 import { fileEndpointIds } from './file-access-policy.js'
 import { SubagentMounts } from './subagent-mounts.js'
 import { newSessionAccess } from './session-defaults.js'
+import { loginReferences, terminalCredential, terminalTarget } from './terminal-input.js'
 
 export type SessionWorkspaceResolver = (sessionId: string) => string | undefined
 
@@ -74,6 +75,23 @@ export class SshStore {
   remoteProject(id: string): RemoteProject | undefined { return structuredClone(this.state.remoteProjects.find(project => project.id === id)) }
   credentialEntries(): CredentialEntry[] { return structuredClone(this.state.credentialEntries) }
   credentialEntry(id: string): CredentialEntry | undefined { return structuredClone(this.state.credentialEntries.find(entry => entry.id === id)) }
+  terminalCredential(profile: SshProfile): string | undefined { return terminalCredential(this.state, profile) }
+  terminalMatchesProfile(connected: SshProfile): boolean {
+    const profile = this.state.profiles.find(item => item.id === connected.id)
+    return !!profile && terminalTarget(connected) === terminalTarget(profile, this.state)
+  }
+  terminalCredentialForConnection(connected: SshProfile): (CredentialEntry & { bindingId: string }) | undefined {
+    const binding = this.state.terminalCredentials?.find(item => item?.profileId === connected.id)
+    if (!binding?.bindingId || !this.terminalMatchesProfile(connected)) return
+    const id = terminalCredential(this.state, connected, binding)
+    const entry = id && id !== connected.credentialId ? this.credentialEntry(id) : undefined
+    return entry && { ...entry, bindingId: binding.bindingId }
+  }
+  credentialUsage(id: string): { references: number; usedForLogin: boolean } {
+    const logins = loginReferences(this.state, id)
+    const terminals = this.state.terminalCredentials?.filter(item => item?.entryId === id).length ?? 0
+    return { references: logins + terminals, usedForLogin: logins > 0 }
+  }
   proxyEntries(): ProxyEntry[] { return structuredClone(this.state.proxyEntries) }
   proxyEntry(id: string): ProxyEntry | undefined { return structuredClone(this.state.proxyEntries.find(entry => entry.id === id)) }
   forwards(): ForwardRule[] { return structuredClone(this.state.forwardRules) }
@@ -164,6 +182,13 @@ export class SshStore {
       const previous = this.snapshot()
       const draft = structuredClone(this.state)
       mutator(draft)
+      if (draft.terminalCredentials?.length) {
+        const profiles = new Map(draft.profiles.map(profile => [profile.id, profile]))
+        draft.terminalCredentials = draft.terminalCredentials.filter(binding => {
+          const profile = profiles.get(binding?.profileId)
+          return profile !== undefined && terminalCredential(draft, profile, binding) === binding.entryId
+        })
+      }
       validateReferences(draft)
       await this.persist(draft)
       this.state = draft
@@ -214,6 +239,7 @@ function parseState(value: unknown, defaults: SshSettings): SshState {
     ftpProfiles: Array.isArray(state.ftpProfiles) ? state.ftpProfiles.map(normalizeStoredFtpProfile).filter((profile): profile is FtpProfile => profile !== undefined) : [],
     remoteProjects: Array.isArray(state.remoteProjects) ? state.remoteProjects.filter(isStoredRemoteProject) : [],
     credentialEntries: Array.isArray(state.credentialEntries) ? state.credentialEntries : [],
+    terminalCredentials: Array.isArray(state.terminalCredentials) ? state.terminalCredentials : [],
     proxyEntries: Array.isArray(state.proxyEntries) ? state.proxyEntries : [],
     forwardRules: Array.isArray(state.forwardRules) ? state.forwardRules : [],
     commands: Array.isArray(state.commands) ? state.commands : [],

@@ -1,6 +1,10 @@
 /** UI-only catalog. Selected English translations adapted from knownasmobin/dsh-ssh PR #2 (MIT).
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
+  "profile-editor.terminalPassword": { "zh": "AI 终端专用密码", "en": "Dedicated AI terminal password" },
+  "profile-editor.terminalPasswordOff": { "zh": "不使用预设密码", "en": "No preset password" },
+  "profile-editor.terminalPasswordHint": { "zh": "请选择密钥库中未用于 SSH 或 FTP 登录的密码。每次发送前需确认当前终端可信。绑定仅在本机生效，修改凭据后需重新选择。", "en": "Choose a vault password unused for SSH or FTP login. Confirm that you trust the terminal before each use. This local binding resets when the credential changes." },
+  "profile-editor.terminalPasswordVerify": { "zh": "先验证并保存此主机，再编辑连接选择专用密码。更换主机或账号会解除绑定。", "en": "Verify and save the host, then edit the connection to select a password. Changing the host or account removes the binding." },
   "mermaid-preview.loading": { "zh": "正在绘制图表…", "en": "Rendering diagram…" },
   "mermaid-preview.diagram": { "zh": "Mermaid 图表", "en": "Mermaid diagram" },
   "mermaid-preview.failed": { "zh": "图表暂时无法渲染，可查看或修改源码。", "en": "Could not render this diagram. View or edit its source." },

@@ -75,6 +75,8 @@ export class OrderedTerminalInput {
 
   constructor(private readonly write: (text: string) => void) {}
 
+  get hasPending(): boolean { return this.pending.size > 0 }
+
   push(sequence: number | undefined, text: string): void {
     if (sequence === undefined) {
       this.write(text)

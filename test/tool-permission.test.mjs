@@ -45,6 +45,8 @@ test('terminal-control mode removes ssh_exec from the model-facing tool assembly
   const result = await assemble(assembly, {}, async () => assembly)
   assert.deepEqual(result.tools.map(tool => tool.name), ['ssh'])
   assert.match(result.contexts[0].text, /terminal control/)
+  assert.match(result.contexts[0].text, /useTerminalCredential=true/)
+  assert.match(result.contexts[0].text, /sensitive=true/)
 })
 
 async function toolFixture(t, permission) {

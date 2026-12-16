@@ -5,9 +5,39 @@ import { pendingAuthorizationChoice, type AuthorizationChoice } from './chat-aut
 export interface NativeUserQuestions {
   ask(request: {
     agent: unknown; signal: AbortSignal
-    questions: Array<{ id: string; header: string; question: string; detail: string; options: Array<{ label: string; description: string }>; multiSelect: false }>
+    questions: Array<{
+      id: string; header: string; question: string; detail: string
+      options: Array<{ label: string; description: string }>; multiSelect: false
+      intent?: { kind: 'approval'; approve: string; reject: string }
+    }>
   }): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>
   registerObserver?: unknown
+}
+
+/** A terminal can print a fake password prompt. Only a fresh user choice
+ * may release a preset, even for a session with command approval disabled. */
+export async function confirmTerminalPassword(service: NativeUserQuestions, agent: unknown, target: string, credential: string, signal: AbortSignal): Promise<boolean> {
+  const id = 'ssh-terminal-password-' + randomUUID()
+  const approve = '仅发送这一次'
+  const reject = '取消'
+  let result: Awaited<ReturnType<NativeUserQuestions['ask']>>
+  try {
+    result = await service.ask({ agent, signal, questions: [{
+      id, header: 'SSH 终端密码', question: '向当前远程程序发送专用密码？',
+      detail: `目标 ${target}，凭据「${credential}」。请先在远程活动中核对程序和提示，远程程序会收到密码。仅在确认可信时发送。`,
+      options: [{ label: reject, description: '保留终端，不发送密码。' }, { label: approve, description: '插件输入密码并遮蔽终端中的原样回显。' }],
+      multiSelect: false, intent: { kind: 'approval', approve, reject },
+    }] })
+  } catch (error) {
+    const code = (error as { code?: string })?.code
+    if (code === 'ASK_CANCELLED') return false
+    if (code === 'NO_PROVIDER') throw new Error('This channel cannot confirm preset terminal input')
+    throw error
+  }
+  signal.throwIfAborted()
+  const answer = result?.answers?.[0]
+  return result?.answers?.length === 1 && answer?.id === id && !answer.custom?.trim()
+    && Array.isArray(answer.selected) && answer.selected.length === 1 && answer.selected[0] === approve
 }
 
 /** Native web input and channel routes with a question adapter can use the host seam.

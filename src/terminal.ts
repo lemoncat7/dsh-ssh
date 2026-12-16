@@ -14,9 +14,11 @@ import { TerminalBootstrapEcho } from './terminal-bootstrap-echo.js'
 import { OrderedTerminalInput, TerminalOutputBuffer, type TerminalOutputListener } from './terminal-io.js'
 import type { TerminalOpenedEvent } from './activity-events.js'
 import { terminalControlByte } from './terminal-control.js'
+import { terminalPrompt, TerminalInputMask } from './terminal-input.js'
 import { openSshChannel } from './ssh-channel.js'
 
 const MAX_SCROLLBACK_CHARS = 256_000
+type SshSendRequest = TerminalSendRequest & { sensitive?: boolean }
 
 export class SshTerminalBackend implements TerminalBackend {
   readonly type = 'ssh'
@@ -44,6 +46,9 @@ export class SshTerminalSession implements TerminalBackendSession {
   private readonly output = new TerminalOutputBuffer(MAX_SCROLLBACK_CHARS, MAX_SCROLLBACK_CHARS)
   private terminalStatus: TerminalSessionStatus = { kind: 'running' }
   private active: SendOperation | undefined
+  private readonly inputMask = new TerminalInputMask()
+  private revision = 0
+  private charsSinceWrite = 0
   private closing?: Promise<void>
   private orderedInput = new OrderedTerminalInput(text => this.write(text))
   private inputEpoch: string | undefined
@@ -57,11 +62,13 @@ export class SshTerminalSession implements TerminalBackendSession {
     channel.stderr?.on('data', (chunk: string | Buffer) => this.receive(String(chunk)))
     channel.on('error', () => { channel.destroy() })
     channel.on('exit', (code: number | undefined, signal: string | undefined) => {
+      this.inputMask.clear()
       this.terminalStatus = { kind: 'exited', exitCode: code ?? null, signal: normalizeSignal(signal) }
       this.active?.settle('session_exit')
       this.output.close()
     })
     channel.on('close', () => {
+      this.inputMask.clear()
       if (this.terminalStatus.kind === 'running') this.terminalStatus = { kind: 'exited', exitCode: null, signal: null }
       this.active?.settle('session_exit')
       this.output.close()
@@ -69,13 +76,39 @@ export class SshTerminalSession implements TerminalBackendSession {
     })
   }
 
-  startSend(request: TerminalSendRequest): TerminalSendOperation {
-    if (this.terminalStatus.kind === 'exited') throw new Error('SSH terminal has exited')
+  get profile(): Readonly<SshProfile> { return this.connection.profile }
+
+  get inputPrompt() {
+    if (this.active || this.closing || this.orderedInput.hasPending || this.terminalStatus.kind !== 'running' || !this.charsSinceWrite) return
+    const kind = terminalPrompt(this.output.text().slice(-this.charsSinceWrite))
+    return kind && { kind, revision: this.revision }
+  }
+
+  private markInput(sensitiveText?: string): void {
+    if (sensitiveText !== undefined) this.inputMask.arm(sensitiveText)
+    else this.inputMask.clear()
+    this.charsSinceWrite = 0
+    this.revision++
+  }
+
+  startSend(request: SshSendRequest): TerminalSendOperation {
+    request.signal?.throwIfAborted()
+    if (this.closing || this.terminalStatus.kind === 'exited') throw new Error('SSH terminal has exited')
     if (this.active !== undefined) throw new Error('SSH terminal already has an active send')
-    const operation = new SendOperation(this, request)
+    if (request.sensitive && (!request.submit || this.inputPrompt === undefined)) {
+      throw new Error('Sensitive input requires an active password prompt and Enter')
+    }
+    this.markInput(request.sensitive ? request.text : undefined)
+    const operation = new SendOperation(this, request.signal)
     this.active = operation
     operation.done.finally(() => { if (this.active === operation) this.active = undefined }).catch(() => {})
-    this.channel.write(request.submit ? `${request.text}\n` : request.text)
+    try {
+      this.channel.write(request.submit ? `${request.text}\n` : request.text)
+    } catch (error) {
+      operation.settle('session_exit')
+      if (request.sensitive) throw new Error('Sensitive terminal input failed. Check the terminal before continuing.')
+      throw error
+    }
     return operation
   }
 
@@ -100,6 +133,7 @@ export class SshTerminalSession implements TerminalBackendSession {
 
   write(text: string): void {
     if (this.terminalStatus.kind === 'exited') throw new Error('SSH terminal has exited')
+    this.markInput()
     this.channel.write(text)
   }
 
@@ -125,6 +159,7 @@ export class SshTerminalSession implements TerminalBackendSession {
   async sendControlSignal(signal: string): Promise<{ inputWritten: true; mechanism: 'pty-control-byte'; signal: string }> {
     const byte = terminalControlByte(signal)
     if (this.terminalStatus.kind === 'exited') throw new Error('SSH terminal has exited')
+    this.markInput()
     await new Promise<void>((resolve, reject) => {
       this.channel.write(byte, error => error ? reject(error) : resolve())
     })
@@ -145,6 +180,11 @@ export class SshTerminalSession implements TerminalBackendSession {
   }
 
   receive(text: string): void {
+    if (this.terminalStatus.kind !== 'running') return
+    text = this.inputMask.filter(text)
+    if (!text) return
+    this.revision++
+    this.charsSinceWrite = Math.min(MAX_SCROLLBACK_CHARS, this.charsSinceWrite + text.length)
     this.output.append(text)
     this.active?.push(text)
   }
@@ -162,10 +202,15 @@ class SendOperation implements TerminalSendOperation {
   private idleTimer?: ReturnType<typeof setTimeout>
   private timeoutTimer?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly session: SshTerminalSession, request: TerminalSendRequest) {
+  private readonly abort = () => {
+    void this.session.sendControlSignal('SIGINT').catch(() => {})
+    this.settle('timeout')
+  }
+
+  constructor(private readonly session: SshTerminalSession, private readonly signal?: AbortSignal) {
     this.done = new Promise(resolve => { this.resolveDone = resolve })
     this.timeoutTimer = setTimeout(() => this.settle('timeout'), 30_000)
-    request.signal?.addEventListener('abort', () => { void session.sendControlSignal('SIGINT').catch(() => {}); this.settle('timeout') }, { once: true })
+    signal?.addEventListener('abort', this.abort, { once: true })
     this.armIdle()
   }
 
@@ -194,6 +239,7 @@ class SendOperation implements TerminalSendOperation {
   settle(reason: TerminalSendResult['waitReason']): void {
     if (this.settled) return
     this.settled = true
+    this.signal?.removeEventListener('abort', this.abort)
     if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
     if (this.timeoutTimer !== undefined) clearTimeout(this.timeoutTimer)
     this.resolveDone({
@@ -338,7 +384,7 @@ export class AiTerminalManager {
     return [...(this.sessions.get(ownerId) ?? new Map()).values()].filter(record => this.isAuthorized(ownerId, record.profileId)).map(record => ({ terminalId: record.terminalId, status: record.session.status() }))
   }
 
-  async send(ownerId: string, terminalId: string, request: TerminalSendRequest): Promise<TerminalSendResult> {
+  async send(ownerId: string, terminalId: string, request: SshSendRequest): Promise<TerminalSendResult> {
     const record = this.sessions.get(ownerId)?.get(terminalId)
     if (record === undefined) throw new Error('SSH terminal was not found in the current DSH session')
     this.assertAuthorized(ownerId, record.profileId)
@@ -346,7 +392,7 @@ export class AiTerminalManager {
     const result = await record.session.startSend(request).done
     record.commands.push({
       id: randomUUID(),
-      command: request.text,
+      command: request.sensitive ? '[redacted]' : request.text,
       submitted: request.submit !== false,
       startedAt,
       completedAt: Date.now(),

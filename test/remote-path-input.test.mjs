@@ -26,6 +26,6 @@ test('fixed remote projects keep free-form paths with debounced remote suggestio
   assert.match(treeSource, /const \[path, setPath\] = useState\(project\?\.path \?\? ''\)/)
   assert.match(treeSource, /className="dsh-ssh-primary-button" disabled=\{saving\}/)
   assert.doesNotMatch(treeSource, /path === undefined/)
-  assert.match(css, /\.dsh-ssh-project-dialog-modal\s*\{\s*width:\s*min\(480px/)
+  assert.match(css, /\.dsh-ssh-project-dialog-modal\s*\{\s*--ssh-dialog-width:\s*480px/)
   assert.match(css, /\.dsh-ssh-remote-path-options\s*\{[\s\S]*?max-height:\s*184px;[\s\S]*?overflow:\s*auto;/)
 })

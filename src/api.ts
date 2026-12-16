@@ -20,6 +20,7 @@ import { SshStore } from './store.js'
 import { deleteGroup, moveProfileToGroup, saveGroupProxy } from './group-proxy.js'
 import { normalizeRemoteDirectory, setSessionDirectory } from './directory.js'
 import { AiTerminalManager, BrowserTerminalManager } from './terminal.js'
+import { setTerminalCredential, terminalTarget } from './terminal-input.js'
 import { parseTemporarySshCommand } from './temporary-terminal.js'
 import { streamTerminalOutput } from './terminal-stream.js'
 import { streamWorkspaceEvents } from './workspace-events.js'
@@ -420,7 +421,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     if (id !== undefined && method === 'DELETE' && segments.length === 2) {
       requireMutationHeader(req)
       requiredCredentialEntry(runtime.store, id)
-      const references = runtime.store.profiles().filter(profile => profile.credentialId === id).length + runtime.store.ftpProfiles().filter(profile => profile.credentialId === id).length
+      const { references } = runtime.store.credentialUsage(id)
       if (references > 0) throw httpError(409, `credential entry is used by ${references} connection(s)`)
       await runtime.store.update(state => { state.credentialEntries = state.credentialEntries.filter(entry => entry.id !== id) })
       await runtime.credentials.deleteEntry(id)
@@ -589,9 +590,22 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       const secrets = normalizeSecrets(body.secrets)
       const next: SshProfile = { ...previous, ...draft, port: draft.port ?? 22, proxy: draft.proxy ?? { type: 'none' }, keepAliveIntervalMs: draft.keepAliveIntervalMs ?? 15_000, connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, terminalType: draft.terminalType ?? 'xterm-256color', tags: draft.tags ?? [], id, createdAt: previous.createdAt, updatedAt: Date.now() }
       if (draft.group === undefined) delete next.group
+      if (draft.credentialId === undefined) delete next.credentialId
       const previousSecrets = await runtime.credentials.read(id)
       if (Object.keys(secrets).length > 0) await runtime.credentials.write(id, secrets)
-      try { await runtime.store.update(state => { assertProfileEndpointAvailable(state.profiles, next, id); state.profiles = state.profiles.map(profile => profile.id === id ? next : profile) }) }
+      try {
+        await runtime.store.update(state => {
+          assertProfileEndpointAvailable(state.profiles, next, id)
+          if (body.terminalCredentialId !== undefined) {
+            const current = state.profiles.find(profile => profile.id === id)
+            if (body.terminalCredentialId !== null && (!current || terminalTarget(current, state) !== terminalTarget(next, state))) {
+              throw httpError(409, 'Save and verify the host before assigning a terminal password')
+            }
+            setTerminalCredential(state, next, body.terminalCredentialId)
+          }
+          state.profiles = state.profiles.map(profile => profile.id === id ? next : profile)
+        })
+      }
       catch (error) { await runtime.credentials.replace(id, previousSecrets).catch(() => {}); throw error }
       return sendJson(res, 200, await profileView(runtime, next))
     }
@@ -1098,15 +1112,16 @@ async function profileViews(runtime: SshApiRuntime): Promise<unknown[]> {
 }
 
 async function profileView(runtime: SshApiRuntime, profile: SshProfile): Promise<unknown> {
+  const terminalCredentialId = runtime.store.terminalCredential(profile)
   if (profile.credentialId !== undefined) {
     const entry = requiredCredentialEntry(runtime.store, profile.credentialId)
     const credential = await runtime.credentials.describeEntry(entry.id)
     const requiredField = entry.authType === 'password' ? 'password' : 'privateKey'
-    return { ...profile, username: entry.username, authType: entry.authType, credential: { ...credential, configured: credential.fields.includes(requiredField), source: 'vault', entryId: entry.id, entryName: entry.name } }
+    return { ...profile, terminalCredentialId, username: entry.username, authType: entry.authType, credential: { ...credential, configured: credential.fields.includes(requiredField), source: 'vault', entryId: entry.id, entryName: entry.name } }
   }
   const credential = await runtime.credentials.describe(profile.id)
   const requiredField = profile.authType === 'password' ? 'password' : profile.authType === 'private-key' ? 'privateKey' : undefined
-  return { ...profile, credential: { ...credential, configured: requiredField === undefined || credential.fields.includes(requiredField), source: 'profile' } }
+  return { ...profile, terminalCredentialId, credential: { ...credential, configured: requiredField === undefined || credential.fields.includes(requiredField), source: 'profile' } }
 }
 
 async function credentialEntryViews(runtime: SshApiRuntime): Promise<unknown[]> {
@@ -1116,7 +1131,7 @@ async function credentialEntryViews(runtime: SshApiRuntime): Promise<unknown[]> 
 async function credentialEntryView(runtime: SshApiRuntime, entry: CredentialEntry): Promise<unknown> {
   const credential = await runtime.credentials.describeEntry(entry.id)
   const requiredField = entry.authType === 'password' ? 'password' : 'privateKey'
-  return { ...entry, credential: { ...credential, configured: credential.fields.includes(requiredField) }, references: runtime.store.profiles().filter(profile => profile.credentialId === entry.id).length + runtime.store.ftpProfiles().filter(profile => profile.credentialId === entry.id).length }
+  return { ...entry, credential: { ...credential, configured: credential.fields.includes(requiredField) }, ...runtime.store.credentialUsage(entry.id) }
 }
 
 async function proxyEntryViews(runtime: SshApiRuntime): Promise<unknown[]> {

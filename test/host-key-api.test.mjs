@@ -8,7 +8,7 @@ test('host-key confirmation verifies before persisting and never overwrites conc
   const state = { profiles: [{ id: 'jump', name: 'Jump', authType: 'password', hostFingerprint: 'SHA256:old', updatedAt: 1 }] }
   let mode = 'success', calls = 0, route
   registerSshApi({ register(value) { route = value; return () => {} } }, '/ssh-local/v1', {
-    store: { profile: id => state.profiles.find(p => p.id === id), update: async change => change(state) },
+    store: { profile: id => state.profiles.find(p => p.id === id), terminalCredential: () => undefined, update: async change => change(state) },
     credentials: { read: async () => ({ password: 'fixture' }), describe: async () => ({ fields: ['password'] }) },
     connector: {
       connect: async () => { throw new HostKeyRequiredError('jump', 'SHA256:new', 'SHA256:old', 'Jump') },

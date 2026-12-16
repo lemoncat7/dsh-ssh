@@ -19,7 +19,7 @@
 .dsh-ssh-sync-account > div { min-width: 0; }
 .dsh-ssh-sync-account strong { font-size: 14px; }
 .dsh-ssh-sync-account > button { flex-shrink: 0; }
-.dsh-ssh-sync-controls { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
+.dsh-ssh-sync-controls { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .dsh-ssh-sync-controls:disabled { opacity: .65; }
 .dsh-ssh-sync-section { display: grid; gap: 18px; padding: 24px 0; }
 .dsh-ssh-sync-section h3 { margin: 0; font-size: 14px; }
@@ -54,7 +54,7 @@
 .dsh-ssh-sync-disclosure > div, .dsh-ssh-sync-disclosure > form { display: grid; gap: 12px; padding: 0 0 20px; }
 .dsh-ssh-sync-disclosure button { justify-self: start; }
 .dsh-ssh-sync-wizard { padding: 8px 22px 22px; min-width: 0; }
-.dsh-ssh-dialog.dsh-ssh-sync-dialog { width: min(620px, calc(100vw - 32px)); }
+.dsh-ssh-sync-dialog-modal { --ssh-dialog-width: 620px; }
 .dsh-ssh-sync-choice { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--ssh-border); border-radius: 12px; background: var(--ssh-control-surface); }
 .dsh-ssh-sync-choice button { flex: 1; min-width: 0; min-height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--ssh-text-muted); font: inherit; font-size: 13px; padding: 8px 10px; cursor: pointer; }
 .dsh-ssh-sync-choice button[aria-pressed=true] { color: var(--ssh-text); background: var(--ssh-card-surface); box-shadow: var(--ssh-shadow-sm); }
@@ -80,7 +80,7 @@
 .dsh-ssh-stepper-badge { width: 24px; height: 24px; display: grid; place-items: center; flex: none; border: 1px solid var(--ssh-border); border-radius: 50%; font-size: 12px; }
 .dsh-ssh-stepper-badge[data-complete] { color: var(--ssh-success); }
 .dsh-ssh-stepper-pane { padding: 24px 2px; outline: none; }
-.dsh-ssh-stepper-step { display: grid; gap: 16px; min-width: 0; }
+.dsh-ssh-stepper-step { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; overflow-wrap: anywhere; }
 .dsh-ssh-stepper-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--ssh-border); padding-top: 18px; }
 .dsh-ssh-stepper-footer button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; }
 .dsh-ssh-sync-choice button:focus-visible, .dsh-ssh-stepper-segment:focus-visible, .dsh-ssh-sync-disclosure summary:focus-visible { outline: 2px solid var(--ssh-focus-ring); outline-offset: 3px; }

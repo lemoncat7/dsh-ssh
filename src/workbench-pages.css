@@ -65,7 +65,9 @@
 @container dsh-ssh-workspace (max-width: 600px) {
   .dsh-ssh-workbench-heading .dsh-ssh-host-actions { gap: 4px; }
 }
-.dsh-ssh-command-picker .dsh-ssh-search { margin: 0; }
+.dsh-ssh-command-picker .dsh-ssh-search { display: block; margin: 0; padding: 0; }
+.dsh-ssh-command-picker .dsh-ssh-command-pagination { flex-wrap: wrap; }
+.dsh-ssh-command-picker .dsh-ssh-command-pagination button { flex: none; }
 .dsh-ssh-command-picker .dsh-ssh-command-list { max-height: 45dvh; border: 1px solid var(--ssh-glass-separator); border-radius: 10px; background: var(--ssh-surface); }
 .dsh-ssh-command-picker .dsh-ssh-command-row { padding: 10px 12px; }
 .dsh-ssh-command-picker .dsh-ssh-command-row:last-child { border-bottom: 0; }
@@ -83,6 +85,7 @@
 .dsh-ssh-mounted-directories button { display: flex; align-items: center; flex: none; gap: 5px; max-width: 180px; min-height: 32px; padding: 4px 8px; border-radius: 7px; color: var(--ssh-text-muted); background: transparent; }
 .dsh-ssh-mounted-directories button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container ssh-terminals (max-width: 620px) {
+  .dsh-ssh-terminal-tabbar { flex-wrap: wrap; }
   .dsh-ssh-terminal-panes.is-horizontal { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(120px, 1fr)); overflow: auto; }
   .dsh-ssh-terminal-panes.is-vertical { grid-template-rows: repeat(2, minmax(120px, 1fr)); overflow: auto; }
   .dsh-ssh-terminal-panes.is-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: minmax(120px, 1fr); overflow: auto; }

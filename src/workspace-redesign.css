@@ -229,7 +229,9 @@
 .dsh-ssh-layout-choice .dsh-ssh-keep-pane { border: 1px solid var(--ssh-glass-border); background: transparent; box-shadow: none; }
 .dsh-ssh-layout-choice .dsh-ssh-keep-pane[data-kept="true"] { background: var(--ssh-selected); border-color: var(--ssh-glass-border); }
 @container dsh-ssh-workspace (max-width: 520px) {
-  .dsh-ssh-desk-status .dsh-ssh-desk-controls { gap: 6px; }
+  .dsh-ssh-terminal-desk > .dsh-ssh-desk-status { grid-template-columns: minmax(0, 1fr); }
+  .dsh-ssh-desk-status .dsh-ssh-desk-controls { gap: 6px; flex-wrap: wrap; }
+  .dsh-ssh-desk-status .dsh-ssh-desk-info { text-align: left; }
   .dsh-ssh-desk-status .dsh-ssh-desk-controls button { padding-inline: 8px; }
   .dsh-ssh-desk-controls .dsh-ssh-desk-control-separator { margin-inline: 1px; }
 }
@@ -274,6 +276,6 @@
   .dsh-ssh-vault-row > .dsh-ssh-vault-actions { grid-column: 3; grid-row: 1 / 4; }
 }
 
-.dsh-ssh-new-terminal-modes { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+.dsh-ssh-new-terminal-modes { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px var(--ssh-dialog-inset) 8px; }
 .dsh-ssh-new-terminal-modes > button[aria-pressed="true"] { background: var(--ssh-selected); box-shadow: inset 0 -2px var(--ssh-accent); }
 .dsh-ssh-temporary-fingerprint { overflow-wrap: anywhere; }

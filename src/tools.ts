@@ -8,7 +8,7 @@ import { sessionDirectory, setSessionDirectory } from './directory.js'
 import { ForwardManager } from './forwards.js'
 import { SshConnector } from './connector.js'
 import { SshStore } from './store.js'
-import { AiTerminalManager } from './terminal.js'
+import { AiTerminalManager, type SshTerminalSession } from './terminal.js'
 import { registerFileTransferTools } from './file-transfer-tools.js'
 import { RemoteFileSystems } from './remote-file-systems.js'
 import { FileTransferManager } from './file-transfer-manager.js'
@@ -17,6 +17,7 @@ import { sshEntry, sshOperation } from './tool-entry.js'
 import {profileCreationTools} from './profile-tools.js'
 import type {SshCredentialVault} from './credentials.js'
 import {commandAuthorized} from './chat-authorization.js'
+import { canAskNativeAuthorization, confirmTerminalPassword, type NativeUserQuestions } from './authorization-question.js'
 
 const textOutput = {
   schema: { type: 'string' as const },
@@ -30,7 +31,7 @@ export function registerSshTools(ctx: Context, store: SshStore, connector: SshCo
     cwdTool(store, connector),
     execTool(store, connector),
     terminalOpenTool(store, terminals),
-    terminalSendTool(store, terminals),
+    terminalSendTool(ctx, store, terminals, credentials),
     terminalReadTool(store, terminals),
     terminalSignalTool(store, terminals),
     terminalCloseTool(store, terminals),
@@ -74,6 +75,7 @@ function listTool(store: SshStore): ToolDefinition {
       id: profile.id, name: profile.name, host: profile.host, port: profile.port, username: profile.username,
       ...(profile.group === undefined ? {} : { group: profile.group }),
       tags: profile.tags, permission: injection.permission, cwd: sessionDirectory(injection, profile.id),
+      ...(injection.permission === 'terminal' && !store.subagents.has(injection.sessionId) && store.terminalCredential(profile) ? { terminalCredentialConfigured: true } : {}),
       mountedDirectories: store.remoteProjects(profile.id).filter(project => (injection.mountedProjectIds?.[profile.id] ?? [injection.workingProjectIds[profile.id]]).includes(project.id)).map(({ id, name, path }) => ({ id, name, path })),
     }))
     return json({ sessionId: injection.sessionId, profiles })
@@ -124,17 +126,85 @@ function terminalOpenTool(store: SshStore, terminals: AiTerminalManager): ToolDe
   })
 }
 
-function terminalSendTool(store: SshStore, terminals: AiTerminalManager): ToolDefinition {
-  return tool('ssh_terminal_send', 'Send text to an owned SSH terminal and wait until output becomes idle, the command exits, or timeout is reached.', {
+const privateInputHint = 'Password detection is advisory. Check the task, destination and program before using a secret. For authorized password input, prefer ssh_terminal_send with useTerminalCredential=true and no text for a configured preset. For one password explicitly provided by the user for this task, choose sensitive=true. DSH may retain raw tool arguments. Never print secrets, embed them in commands or retry a rejected password automatically.'
+
+function terminalResult(session: SshTerminalSession, result: object): string {
+  const prompt = session.inputPrompt
+  if (prompt?.kind === 'verification-code') {
+    return json({ ...result, verificationCodePrompt: true, next: 'A verification code is requested. Never use a stored password here. Only use sensitive=true with a code explicitly provided for this task.' })
+  }
+  return json(prompt ? { ...result, passwordPrompt: true, next: privateInputHint } : result)
+}
+
+async function sendPresetPassword(ctx: Context, store: SshStore, terminals: AiTerminalManager,
+  credentials: SshCredentialVault | undefined, exec: ToolRunContext, terminalId: string) {
+  const owner = requireTerminalInjection(store, exec)
+  const sessionId = owner.session.id
+  if (!credentials || owner.session.header?.origin === 'subagent' || store.subagents.has(sessionId)) {
+    throw new Error('Preset passwords require the owning user session')
+  }
+  const session = terminals.get(sessionId, terminalId)
+  const prompt = session.inputPrompt
+  if (!prompt) throw new Error('No active password prompt in this terminal')
+  if (prompt.kind !== 'password') throw new Error('A stored password cannot be sent to a verification code prompt')
+  const entry = store.terminalCredentialForConnection(session.profile)
+  if (!entry) throw new Error('No dedicated terminal password is assigned to this verified host')
+  const questions = ctx.get('userQuestions' as never) as NativeUserQuestions | undefined
+  if (typeof questions?.ask !== 'function' || !canAskNativeAuthorization(owner.session.snapshotEvents(), questions)) {
+    throw new Error('This channel cannot confirm preset terminal input')
+  }
+  const vaultRevision = credentials.revision()
+  const { username, host, port } = session.profile
+  const signal = AbortSignal.any([exec.signal, AbortSignal.timeout(120_000)])
+  const approved = await confirmTerminalPassword(questions, owner, `${username}@${host}:${port} · ${terminalId}`, entry.name, signal)
+  if (!approved) return
+
+  // Check both sides of the asynchronous vault read. No await between the
+  // last check and the terminal write, even if another UI has taken over.
+  const recheck = () => {
+    signal.throwIfAborted()
+    requireProfile(store, exec, session.profile.id, 'terminal')
+    const current = store.terminalCredentialForConnection(session.profile)
+    if (terminals.get(sessionId, terminalId) !== session || session.inputPrompt?.revision !== prompt.revision
+      || current?.bindingId !== entry.bindingId || current.id !== entry.id || current.updatedAt !== entry.updatedAt
+      || credentials.revision() !== vaultRevision) {
+      throw new Error('Terminal, password prompt or assignment changed. No input was sent.')
+    }
+  }
+  recheck()
+  const { password } = await credentials.readEntry(entry.id)
+  recheck()
+  if (!password) throw new Error('Assigned credential has no password')
+  return terminals.send(sessionId, terminalId, { text: password, submit: true, sensitive: true, signal: exec.signal })
+}
+
+function terminalSendTool(ctx: Context, store: SshStore, terminals: AiTerminalManager, credentials?: SshCredentialVault): ToolDefinition {
+  return tool('ssh_terminal_send', 'Send text to an owned SSH terminal and wait until output becomes idle, the command exits, or timeout is reached. ' + privateInputHint, {
     terminalId: { type: 'string', required: true },
-    text: { type: 'string', required: true },
+    text: { type: 'string', description: 'Required unless using the configured terminal credential.' },
+    sensitive: { type: 'boolean', description: 'Opt in to masking a single user-provided password in SSH activity and its immediate echo. Requires a password prompt. DSH may retain tool arguments.' },
+    useTerminalCredential: { type: 'boolean', description: 'Use the dedicated preset assigned to this host with one-time user confirmation. Omit text. Never uses the SSH login credential.' },
     submit: { type: 'boolean', description: 'Append Enter after text. Defaults to true.' },
   }, async (raw, exec) => {
     const args = object(raw)
     const owner = requireTerminalInjection(store, exec)
-    return json(await terminals.send(owner.session.id, string(args.terminalId, 'terminalId', 200), {
-      text: rawString(args.text, 'text', 100_000), submit: args.submit !== false, signal: exec.signal,
-    }))
+    const terminalId = string(args.terminalId, 'terminalId', 200)
+    const sessionId = owner.session.id
+    const session = terminals.get(sessionId, terminalId)
+    const preset = args.useTerminalCredential === true
+    if (preset && (args.text !== undefined || args.submit === false || args.sensitive === false)) {
+      throw new Error('Omit text and keep Enter and masking enabled when using the assigned password')
+    }
+    if ((preset || args.sensitive === true) && !store.terminalMatchesProfile(session.profile)) {
+      throw new Error('The host or account changed. Reopen the terminal before sending sensitive input.')
+    }
+    const result = preset
+      ? await sendPresetPassword(ctx, store, terminals, credentials, exec, terminalId)
+      : await terminals.send(sessionId, terminalId, {
+        text: rawString(args.text, 'text', 100_000), submit: args.submit !== false, signal: exec.signal, sensitive: args.sensitive === true,
+      })
+    if (!result) return json({ inputWritten: false, cancelled: true })
+    return terminalResult(session, result)
   })
 }
 
@@ -146,10 +216,12 @@ function terminalReadTool(store: SshStore, terminals: AiTerminalManager): ToolDe
   }, async (raw, exec) => {
     const args = object(raw)
     const owner = requireTerminalInjection(store, exec)
-    return json(terminals.get(owner.session.id, string(args.terminalId, 'terminalId', 200)).read({
+    const session = terminals.get(owner.session.id, string(args.terminalId, 'terminalId', 200))
+    const result = session.read({
       ...args.offset === undefined ? {} : { offset: integer(args.offset, 'offset', 0, 1_000_000) },
       ...args.count === undefined ? {} : { count: integer(args.count, 'count', 1, 2000) },
-    }))
+    })
+    return terminalResult(session, result)
   }, true)
 }
 
@@ -299,9 +371,10 @@ function installModeToolVisibility(ctx: Context, store: SshStore): () => void {
 function applyModeToolVisibility(assembly: PromptPresentation, permission: 'exec' | 'terminal' | undefined, child: boolean, files: boolean): void {
   const unmounted = child ? 'no mounted SSH host; check existing task access with ssh_request_temporary_access before reporting missing access to the parent' : 'no mounted host; temporary access requires current human consent'
   const delegation = child ? ' Use ssh_list for mounted hosts and working directories when available. Use only your own terminal IDs. Do not request new permissions in a child session.' : ''
+  const password = permission === 'terminal' && !child ? ' ' + privateInputHint : ''
   assembly.contexts.push({
     name: 'dsh-ssh:permission-mode',
-    text: `Use the ssh entry for all SSH and FTP/SFTP operations: list → describe → call. Operation names are not standalone tools. Current SSH mode: ${permission === 'terminal' ? 'terminal control; keep the returned terminalId for subsequent send/read operations' : permission === 'exec' ? 'one-shot commands' : unmounted}. Discovery never grants access.${delegation}${child && files ? ' Use file_endpoint_list for granted SFTP/FTP endpoints.' : ''}`,
+    text: `Use the ssh entry for all SSH and FTP/SFTP operations: list → describe → call. Operation names are not standalone tools. Current SSH mode: ${permission === 'terminal' ? 'terminal control; keep the returned terminalId for subsequent send/read operations' : permission === 'exec' ? 'one-shot commands' : unmounted}. Discovery never grants access.${delegation}${password}${child && files ? ' Use file_endpoint_list for granted SFTP/FTP endpoints.' : ''}`,
   })
 }
 

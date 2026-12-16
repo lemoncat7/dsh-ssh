@@ -5,12 +5,18 @@
   border-radius: var(--ssh-dialog-radius);
   font-family: var(--ssh-font-sans);
 }
-/* Headless modals provide positioning; SSH owns their painted surface. Theme
-   dialog rules must not add a second, differently rounded plate behind it. */
+/* Headless Modal still has a 380px card and bottom padding. Size the actual
+   card against the host's inset layer, even if its stylesheet loads last. */
 :is(#root, body) [role='dialog']:is(.dsh-ssh-dialog-modal, .dsh-ssh-preview-modal, .dsh-ssh-session-create-modal) {
+  width: min(var(--ssh-dialog-width, 680px), 100%);
+  min-width: 0;
+  max-height: min(var(--ssh-dialog-max-height, 800px), 100%);
+  padding: 0;
+  gap: 0;
   border-radius: var(--ssh-dialog-radius) !important;
 }
 :is(#root, body) [role='dialog'].dsh-ssh-dialog-modal {
+  overflow: visible;
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -26,6 +32,8 @@
   overflow: hidden;
 }
 :is(.dsh-ssh-dialog, .dsh-ssh-session-create-shell, .dsh-ssh-preview-modal-shell) {
+  min-width: 0;
+  width: 100%;
   border-radius: var(--ssh-dialog-radius);
   color: var(--ssh-text);
 }
@@ -33,6 +41,7 @@
    paint on top of scrolled fields. Custom sheets keep their own scroll panes. */
 .dsh-ssh-dialog {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
@@ -45,7 +54,19 @@
   scroll-padding-block: 12px;
 }
 .dsh-ssh-dialog > header { position: static; }
-.dsh-ssh-session-create-shell { max-height: inherit; overflow: hidden; }
+.dsh-ssh-dialog > header h2 {
+  /* A long filename or profile name must leave room for the actions. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.dsh-ssh-dialog-body > p { overflow-wrap: anywhere; }
+.dsh-ssh-dialog:not(.dsh-ssh-confirmation) > .dsh-ssh-dialog-body > p:not([class]) {
+  margin: 0 var(--ssh-dialog-inset) 14px;
+  line-height: 1.5;
+}
+.dsh-ssh-session-create-shell { overflow: hidden; }
 .dsh-ssh-session-create-shell > form { overflow: auto; overscroll-behavior: contain; scroll-padding-block: 12px; }
 .dsh-ssh-session-create-shell .dsh-ssh-workspace-options { max-height: none; overflow: visible; }
 
@@ -126,13 +147,8 @@
 .dsh-ssh-file-download-dialog .dsh-ssh-dialog-actions > a { min-height: 44px; }
 .dsh-ssh-dialog.dsh-ssh-file-access-dialog { grid-template-rows: auto minmax(0, 1fr) auto; }
 
-.dsh-ssh-dialog-modal.dsh-ssh-confirmation-modal {
-  width: min(440px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-}
+:where(.dsh-ssh-confirmation-modal) { --ssh-dialog-width: 440px; }
 .dsh-ssh-dialog.dsh-ssh-confirmation {
-  width: 100%;
-  max-height: calc(100dvh - 32px);
   border: 1px solid var(--ssh-glass-border);
   border-radius: var(--ssh-dialog-radius);
 }
@@ -164,8 +180,7 @@
 .dsh-ssh-confirmation .dsh-ssh-file-delete-list { margin: 0 var(--ssh-dialog-inset) 16px; }
 .dsh-ssh-confirmation .dsh-ssh-file-delete-copy p { font-size: 13px; line-height: 1.65; }
 @media (max-width: 820px) {
-  .dsh-ssh-dialog-modal { width: calc(100vw - 32px); max-height: calc(100dvh - 32px); }
-  .dsh-ssh-dialog { max-height: calc(100dvh - 32px); border: 1px solid var(--ssh-glass-border); }
+  .dsh-ssh-dialog { border: 1px solid var(--ssh-glass-border); }
   :is(.dsh-ssh-dialog, .dsh-ssh-session-create-shell) .dsh-ssh-dialog-actions > :is(button, a) { min-height: 44px; }
 }
 

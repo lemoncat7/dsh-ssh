@@ -80,6 +80,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     hostFingerprint: profile?.hostFingerprint ?? '',
   }))
   const [saving, setSaving] = useState(false)
+  const [terminalCredential, setTerminalCredential] = useState(profile?.terminalCredentialId ?? '')
   const [testing, setTesting] = useState(false)
   const [testState, setTestState] = useState<'success'>()
   const [pendingFingerprint, setPendingFingerprint] = useState<{ fingerprint: string; previousFingerprint?: string; profileId?: string; profileName?: string; draft: string }>()
@@ -100,6 +101,11 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     },
   })
   const selectedCredential = vaultEntries.find(entry => entry.id === form.credentialId)
+  const sameVerifiedHost = !!profile?.hostFingerprint && profile.hostFingerprint === form.hostFingerprint
+    && profile.host === form.host && profile.port === Number(form.port) && profile.username === (selectedCredential?.username ?? form.username)
+  const terminalOptions = vaultEntries.filter(entry => entry.authType === 'password' && !entry.usedForLogin
+    && entry.id !== form.credentialId && entry.credential.fields.includes('password'))
+  const terminalCredentialId = sameVerifiedHost && terminalCredential !== form.credentialId ? terminalCredential : ''
   const groupOptions = useMemo(() => [...new Set([...groups, ...profiles.flatMap(item => item.group === undefined ? [] : [item.group])])], [groups, profiles, sshLocale])
   const tagOptions = useMemo(() => profiles.flatMap(item => item.tags), [profiles, sshLocale])
   const duplicateProfile = useMemo(() => findDuplicateProfileEndpoint(profiles, { host: form.host, port: Number(form.port) }, profile?.id), [form.host, form.port, profile?.id, profiles, sshLocale])
@@ -166,7 +172,12 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     setSaving(true)
     setError(undefined)
     try {
-      await api(profile === undefined ? '/profiles' : `/profiles/${profile.id}`, { method: profile === undefined ? 'POST' : 'PUT', body: JSON.stringify(buildPayload()) })
+      const payload = buildPayload()
+      const changed = profile && terminalCredentialId !== (profile.terminalCredentialId ?? '')
+      await api(profile === undefined ? '/profiles' : `/profiles/${profile.id}`, {
+        method: profile === undefined ? 'POST' : 'PUT',
+        body: JSON.stringify(changed ? { ...payload, terminalCredentialId: terminalCredentialId || null } : payload),
+      })
       onSaved()
     } catch (reason) {
       if (reason instanceof ApiError && reason.body?.code === 'DUPLICATE_PROFILE_ENDPOINT') { setEndpointError(errorMessage(reason)); hostInputRef.current?.focus() }
@@ -196,6 +207,12 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
           {form.authType === 'password' && <Field label={t("client.password")} hint={profile?.credential.source === 'profile' && profile.credential.fields.includes('password') ? t("client.savedLeaveBlankToKeepUnchanged") : t("profile-editor.cannotBeReadBackAfterSaving")}><input required={profile === undefined} type="password" autoComplete="new-password" placeholder={profile?.credential.source === 'profile' && profile.credential.fields.includes('password') ? '••••••••' : ''} {...field('password')} /></Field>}
           {form.authType === 'private-key' && <><Field label={t("client.privateKey")} hint={profile?.credential.source === 'profile' && profile.credential.fields.includes('privateKey') ? t("client.savedLeaveBlankToKeepUnchanged") : t("profile-editor.pasteOpensshPemPrivateKey")}><textarea required={profile === undefined} rows={5} spellCheck={false} {...field('privateKey')} /></Field><Field label={t("client.keyPassphrase")}><input type="password" autoComplete="new-password" {...field('passphrase')} /></Field></>}
         </>}
+        {profile && <Field label={t('profile-editor.terminalPassword')} hint={sameVerifiedHost ? t('profile-editor.terminalPasswordHint') : t('profile-editor.terminalPasswordVerify')}>
+          <select disabled={!sameVerifiedHost} value={terminalCredentialId} onChange={event => setTerminalCredential(event.target.value)}>
+            <option value="">{t('profile-editor.terminalPasswordOff')}</option>
+            {terminalOptions.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.username}</option>)}
+          </select>
+        </Field>}
       </div>
       <div className="dsh-ssh-form-section"><div className="dsh-ssh-form-section-heading"><strong>{t("profile-editor.connectionPath")}</strong><small>{t("profile-editor.directProxyOrJumpChain")}</small></div>
         <Field label={t("profile-editor.connectionMode")}><select {...field('proxyType')}><option value="none">{t("group-proxy.automatic")}</option><option value="saved">{t("client.commonProxies")}</option><option value="http">{t("profile-editor.customHttpConnect")}</option><option value="socks5">{t("profile-editor.customSocks5")}</option><option value="jump">{t("client.sshJumpHost")}</option></select></Field>

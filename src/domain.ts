@@ -180,6 +180,7 @@ export interface SshState {
   ftpProfiles: FtpProfile[]
   remoteProjects: RemoteProject[]
   credentialEntries: CredentialEntry[]
+  terminalCredentials?: Array<{ bindingId: string; profileId: string; target: string; entryId: string; entryUpdatedAt: number }>
   proxyEntries: ProxyEntry[]
   forwardRules: ForwardRule[]
   injections: SessionInjection[]
