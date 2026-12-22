@@ -81,7 +81,6 @@ try{
      res.end(JSON.stringify({error:'FTP listing connection failed'}))
    }
    await page.goto(base)
-   await page.locator('.dsh-ssh-sidebar-title').click()
    await page.locator('.dsh-ssh-sidebar-row').filter({hasText:'FTP files'}).click()
    await alert.filter({hasText:'FTP listing connection failed'}).waitFor()
    for (let i = 0; i < 2; i++) await nextPoll()
@@ -170,7 +169,7 @@ try{
  }
  console.log('PASS: FTP listing failure, stalled response body, activity polling, manual reconnection to a pending subdirectory and unmount cancellation')
  await page.reload()
- await page.locator('.dsh-ssh-sidebar-title').click();const ftp=page.locator('.dsh-ssh-sidebar-row').filter({hasText:'FTP files'});await ftp.waitFor();assert.equal(await page.getByText('Hidden saved FTP',{exact:true}).count(),0)
+ const ftp=page.locator('.dsh-ssh-sidebar-row').filter({hasText:'FTP files'});await ftp.waitFor();assert.equal(await page.getByText('Hidden saved FTP',{exact:true}).count(),0)
  const listRequests = []
  page.on('request', request => {
    const url = new URL(request.url())

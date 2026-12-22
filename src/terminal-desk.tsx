@@ -14,9 +14,9 @@ import { HostSelect } from './host-select.js'
 import { Dialog, errorMessage } from './ui-components.js'
 
 export interface OpenTerminalRequest { serial: number; target: DeskTarget; fresh?: boolean; filesOnly?: boolean }
-export function TerminalDesk({ scope, profiles, active, request, onManage }: { scope: string; profiles: ProfileView[]; active: boolean; request?: OpenTerminalRequest | undefined; onManage(): void }): JSX.Element {
+export function TerminalDesk({ legacyScope, profiles, active, request, onManage }: { legacyScope: string; profiles: ProfileView[]; active: boolean; request?: OpenTerminalRequest | undefined; onManage(): void }): JSX.Element {
   useSshLocale()
-  const [state] = useState(() => terminalDesk(scope))
+  const [state] = useState(() => terminalDesk(legacyScope))
   useSyncExternalStore(state.subscribe, state.snapshot, state.snapshot)
   const handled = useRef(0)
   const tabsRef = useRef<HTMLDivElement>(null)
@@ -98,7 +98,7 @@ export function TerminalDesk({ scope, profiles, active, request, onManage }: { s
     {fileTabs.map(id => {
       const tab = state.tabs.flatMap(tab => tab.panes).find(pane => pane.id === id), host = profiles.find(host => host.id === tab?.profileId)
       if (!tab || !host) return null
-      return <div key={id} hidden={id !== current?.id} className="dsh-ssh-desk-file-page"><div className="dsh-ssh-file-target"><span title={profileAddress(host)}>{host.name} · {profileAddress(host)}</span><button type="button" aria-label={t('client.hideSftp')} onClick={() => { setFilesOnly(false); setFilesHidden(true) }}>×</button></div><ProfileSftpPane profile={host} initialPath={tab.path} paneKey={`desk-${scope}-${id}`} initialFollow terminalPath={tab.directory} embedded /></div>
+      return <div key={id} hidden={id !== current?.id} className="dsh-ssh-desk-file-page"><div className="dsh-ssh-file-target"><span title={profileAddress(host)}>{host.name} · {profileAddress(host)}</span><button type="button" aria-label={t('client.hideSftp')} onClick={() => { setFilesOnly(false); setFilesHidden(true) }}>×</button></div><ProfileSftpPane profile={host} initialPath={tab.path} paneKey={`desk-${id}`} initialFollow terminalPath={tab.directory} embedded /></div>
     })}
     {!profile && <p className="dsh-ssh-inline-hint">{t('desk.chooseTarget')}</p>}
   </section>

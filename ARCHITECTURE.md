@@ -12,7 +12,7 @@ FTP LIST timestamps are retained as `modifiedAtText` when MLSD timestamps are un
 
 - `src/index.ts` registers the plugin and its server capabilities.
 - `src/client.tsx` is the browser composition root. It only owns DSH slot registration, top-level workspace selection, and cross-feature navigation.
-- `src/workspace-ownership.ts` keeps the conversation and details slots mutually exclusive without modifying DSH itself.
+- `src/main-panel-compat.ts` registers the workbench in the root-scoped conversation entry while open on hosts that remount the session slot. The selected chat stays highlighted. `src/workspace-ownership.ts` releases the workbench when another plugin takes over.
 
 ### Server application
 
@@ -57,7 +57,7 @@ FTP LIST timestamps are retained as `modifiedAtText` when MLSD timestamps are un
 - `src/file-transfer-workspace.tsx` owns transfer task tabs, 2–4 file panes, cross-pane actions, job feedback, and file authorization UI.
 - `src/ftp-profile-editor.tsx` owns FTP/FTPS connection editing and validation.
 - `src/resizable-split.tsx` owns the terminal/SFTP split and persisted sizing.
-- `src/terminal-workspace.tsx` owns host-scoped tab identities and two-pane layout. Tabs stay mounted when switching pages/hosts within the open workbench; closing the workbench releases its browser terminals. Narrow panes stack vertically. Each host has at most 8 tabs, and the server limits active plus opening browser terminals to 32.
+- `src/terminal-desk.tsx` and `src/terminal-desk-state.ts` keep one manual terminal desk per browser tab. Switching chats preserves the live panes and their input streams. On first use, the desk imports up to 32 saved tabs across older session snapshots, starting with the current chat. Temporary terminals remain in memory. The catalogue and access controls follow the selected chat, with reads and writes guarded against stale responses.
 - `src/terminal-session.tsx` owns one browser terminal lifecycle. xterm is created only on connection. `src/terminal-view-cache.ts` retains recently detached xterm views and output cursors in memory: reopening the panel reattaches the existing DOM and reads only new output. The cache evicts least-recently-used detached views above a total target of 32; attached views are never evicted. Closed terminals release their detached view, and plugin disposal clears the cache. This does not create or extend remote SSH connections, persist terminal output, or bypass the attach API's input-epoch fencing. Hidden tabs slow their polling fallback; commands are reviewed before explicit execution into that tab only.
 - The main workspace initializes the host catalogue and terminal desk on their first visit, retaining them across tab switches. Opening forwarding does not initialize saved terminal views or scan host projects. Profile results render independently of slow credential lists; initial refresh and revision checks coalesce, while post-mutation refreshes replace older results. Forward list/status APIs read local state only; repeated starts reuse running or pending connections, and authentication failures leave the starting state as an explicit error.
 - `src/commands.ts` owns command validation and serialized persistence (500 records, 16,000 characters each). `src/commands-panel.tsx` owns the editor/list reused by the command page and terminal picker. Commands are deliberately local to this DSH instance and excluded from Gist; terminal input is never automatically recorded.
@@ -85,6 +85,8 @@ FTP LIST timestamps are retained as `modifiedAtText` when MLSD timestamps are un
 | Browser file control sessions | endpoint session manager | process lifetime, 60-second idle reap |
 | File transfer jobs | file transfer manager | process lifetime |
 | Browser terminal process | terminal manager | process lifetime |
+| Workbench page, manual terminal tabs, split layout and focused panes | terminal desk | browser session storage |
+| Selected catalogue host and project path | workbench | per DSH session in browser session storage |
 | Activity-panel open state, view and selected host | per-session browser controller | plugin lifetime |
 | Open dialog and transient pane state | React feature component | component lifetime |
 | Terminal/SFTP split width | `ResizableSplit` | browser local storage |

@@ -30,7 +30,7 @@ const bundle = await build({
     let active='zh';const listeners=new Set();
     bindHostLocale({getSnapshot:()=>({active}),subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)}});
     window.changeLanguage=value=>{active=value;for(const fn of listeners)fn()};
-    window.checkWorkspace=refreshWorkspace;window.revision='one';window.commands=[];
+    window.EventSource=undefined;window.checkWorkspace=refreshWorkspace;window.revision='one';window.commands=[];
     window.calls=[];window.fetch=async(input,init={})=>{const path=String(input);window.calls.push({path,method:init.method??'GET',body:init.body});
       let data=path.endsWith('/terminals')&&init.method==='POST'?{id:'test-terminal'}:[];
       if(path.endsWith('/workspace-revision'))data={revision:window.revision};
@@ -39,7 +39,7 @@ const bundle = await build({
       if(path.includes('/sftp/file?'))data={path:'/file.md',name:'file.md',kind:'text',mimeType:'text/plain',text:'preview body',size:12};
       return new Response(JSON.stringify(data),{status:200,headers:{'content-type':'application/json'}})};
     const noop=()=>{};const reportDirectory=path=>{window.reportedDirectory=path};const profile={id:'one',name:'生产 主机',host:'127.0.0.1',port:22,username:'user',tags:[],authType:'password',proxy:{type:'none'},credential:{configured:true}};
-    const access={sessionId:'session',profileIds:[],permission:'terminal',requireCommandApproval:false,workingDirectories:{},workingProjectIds:{}};
+    const access={sessionId:'session',profileIds:[],fileEndpointIds:[],permission:'terminal',requireCommandApproval:false,workingDirectories:{},workingProjectIds:{}};
     function App(){useSshLocale();const [value,setValue]=useState('');const [mode,setMode]=useState('inputs');const [cwd,setCwd]=useState('/home');window.cd=setCwd;window.mode=setMode;
       const {confirm,confirmation}=useConfirmationDialog();
       if(mode==='async-confirm')return <><button onClick={()=>confirm({title:'删除代理',description:'临时办公',onConfirm:async()=>{window.deleteAttempts=(window.deleteAttempts||0)+1;if(window.deleteAttempts===1)throw Error('测试删除失败')}})}>请求删除</button>{confirmation}</>;
@@ -51,9 +51,9 @@ const bundle = await build({
       if(mode==='commands')return <CommandsPanel/>;
       if(mode==='confirm')return <Dialog variant='confirmation' title={t('client.closeTerminalsOnAllHosts')} subtitle={t('client.thisClosesAllTerminalTabsInThisWorkspaceIncluding',[12])} onClose={()=>setMode('hosts')}><div className='dsh-ssh-dialog-actions'><button className='dsh-ssh-secondary-button' onClick={()=>setMode('hosts')}>{t('client.cancel')}</button><button className='dsh-ssh-danger-button' onClick={()=>{window.closedAll=true;setMode('hosts')}}>{t('client.closeAll')}</button></div></Dialog>;
       if(mode==='group')return <GroupProxyEditor name='办公' proxies={[{id:'proxy-one',name:'临时办公',proxyType:'socks5'}]} onClose={()=>setMode('hosts')} onSaved={()=>setMode('hosts')}/>;
-      if(mode==='terminal')return <TerminalWorkspace profile={profile} path='/团队/原始目录' onConnected={noop} onDirectory={reportDirectory}/>;
-      if(mode==='transfers')return <FileTransferWorkspace ftpProfiles={[]} vaultEntries={[]} proxyEntries={[]} access={access} onProfilesChanged={noop}/>;
-      if(mode==='hosts')return <RemoteWorkspaceTree profiles={[profile,{...profile,id:'two',name:'second',group:'未分组'}]} groupConfigs={[{id:'target',name:'目标组',createdAt:1,updatedAt:1}]} onNewProfile={()=>{window.added='host'}} onNewGroup={()=>{window.added='group'}} onEditProfile={value=>{window.edited=value.id}} onMoveProfile={async(value,group)=>{window.moved={id:value.id,group}}} onSelect={noop} onProfiles={noop} onDirectory={noop}/>;
+      if(mode==='terminal')return <TerminalWorkspace scope='fixture' profile={profile} path='/团队/原始目录' onConnected={noop} onDirectory={reportDirectory}/>;
+      if(mode==='transfers')return <FileTransferWorkspace ftpProfiles={[]} vaultEntries={[]} proxyEntries={[]} access={{sessionId:access.sessionId,value:access,loading:false,saving:false}} onProfilesChanged={noop}/>;
+      if(mode==='hosts')return <RemoteWorkspaceTree workspaces={[]} access={access} profiles={[profile,{...profile,id:'two',name:'second',group:'未分组'}]} groupConfigs={[{id:'target',name:'目标组',createdAt:1,updatedAt:1}]} onNewProfile={()=>{window.added='host'}} onNewGroup={()=>{window.added='group'}} onEditProfile={value=>{window.edited=value.id}} onMoveProfile={async(value,group)=>{window.moved={id:value.id,group}}} onSelect={noop} onProfiles={noop} onDirectory={noop}/>;
       return <><SuggestionInput ariaLabel={t('profile-editor.hostTags')} value={value} options={['alpha','beta','运行中']} multiple onChange={setValue}/><PasswordInput aria-label='secret' defaultValue='a-password'/></>;
     }
     createRoot(document.getElementById('root')).render(<App/>);
@@ -68,7 +68,7 @@ const bundle = await build({
       ${icons.map(name => `export const ${name}=()=>createElement('svg',{width:16,height:16,'aria-hidden':true});`).join('\n')}` }))
   } }],
 })
-const cssNames = ['client.css', 'remote-workspace-tree.css', 'workbench-pages.css', 'file-transfer-workspace.css', 'interactive-surfaces.css', 'dialog.css']
+const cssNames = ['adaptive-workspace.css', 'border-glow.css', 'client.css', 'remote-workspace-tree.css', 'host-workbench.css', 'workbench-pages.css', 'file-transfer-workspace.css', 'interactive-surfaces.css', 'activity-surface.css', 'dialog.css', 'interaction-theme.css', 'control-surfaces.css', 'sync-panel.css', 'workspace-redesign.css']
 const css = (await Promise.all(cssNames.map(name => readFile(new URL(`../src/${name}`, import.meta.url), 'utf8')))).join('\n')
 const server = createServer((req, res) => {
   if (req.url === '/app.js') { res.setHeader('Content-Type', 'text/javascript; charset=utf-8'); res.end(bundle.outputFiles[0].text); return }
@@ -126,15 +126,16 @@ try {
     assert.ok(await page.locator('.dsh-ssh-tree-menu.is-header').evaluate(el=>el.getBoundingClientRect().right<=innerWidth),'add menu fits viewport')
     await page.getByRole('menuitem',{name:'新增分组',exact:true}).click()
     assert.equal(await page.evaluate(()=>window.added),'group')
+    await page.locator('.dsh-ssh-tree-host-row').first().hover()
     await page.getByRole('button',{name:'生产 主机 的主机操作',exact:true}).click()
     assert.equal(await page.getByRole('menuitem').count(),2)
-    assert.ok(await page.locator('.dsh-ssh-tree-menu.is-host').evaluate(el=>el.getBoundingClientRect().right<=innerWidth),'host menu fits viewport')
+    assert.ok(await page.locator('.dsh-ssh-host-popover').evaluate(el=>el.getBoundingClientRect().right<=innerWidth),'host menu fits viewport')
     await page.screenshot({path:`/tmp/ssh-host-menu-${width}.png`})
     await page.getByRole('menuitem',{name:'编辑主机',exact:true}).click()
     assert.equal(await page.evaluate(()=>window.edited),'one')
     await page.locator('.dsh-ssh-tree-host-row').first().dragTo(page.locator('.dsh-ssh-tree-group').filter({hasText:'目标组'}))
     assert.deepEqual(await page.evaluate(()=>window.moved),{id:'one',group:'目标组'})
-    const groups = page.locator('.dsh-ssh-tree-group h3 button')
+    const groups = page.locator('.dsh-ssh-tree-group h3 button[aria-expanded]')
     await groups.first().waitFor()
     assert.equal(await groups.count(), 3, 'empty and user-named groups remain distinct from the ungrouped sentinel')
     await groups.first().click()
@@ -150,10 +151,10 @@ try {
     }
     await page.evaluate(() => { window.changeLanguage('zh'); window.mode('transfers') })
     await page.getByRole('tab', { name: '任务 1' }).waitFor()
-    const stored = await page.evaluate(() => localStorage.getItem('dsh-ssh:file-transfer:tabs:v2'))
+    const stored = await page.evaluate(() => localStorage.getItem('dsh-ssh:file-transfer:tabs:v3'))
     await page.evaluate(() => window.changeLanguage('en'))
     await page.getByRole('tab', { name: 'Tasks 1', exact: true }).waitFor()
-    assert.equal(await page.evaluate(() => localStorage.getItem('dsh-ssh:file-transfer:tabs:v2')), stored, 'language must not rewrite saved tab data')
+    assert.equal(await page.evaluate(() => localStorage.getItem('dsh-ssh:file-transfer:tabs:v3')), stored, 'language must not rewrite saved tab data')
     await page.evaluate(() => { window.changeLanguage('zh'); window.mode('terminal') })
     await page.getByRole('button', { name: '连接', exact: true }).click()
     await page.getByRole('button', { name: '断开', exact: true }).waitFor()
@@ -184,6 +185,8 @@ try {
     assert.equal(await download.evaluate(el=>getComputedStyle(el).opacity),'0','download hidden until row hover/focus')
     await download.locator('xpath=ancestor::*[@data-ssh-context-row]').hover()
     await page.waitForFunction(()=>getComputedStyle(document.querySelector('.dsh-ssh-sftp-row-download')).opacity==='1')
+    // Test the native download path. The file picker path has its own browser suite.
+    await page.evaluate(() => { window.showSaveFilePicker = undefined })
     const received=page.waitForEvent('download');await download.click();await received
     assert.equal(await page.getByText('preview body',{exact:true}).count(),0,'download must not open preview')
     const pathInput=page.locator('.dsh-ssh-sftp-pathbar input').first()
@@ -194,7 +197,7 @@ try {
     assert.equal(await pathInput.inputValue(),'/changed')
     await page.getByRole('button',{name:'跟随终端目录',exact:true}).click()
     await page.waitForFunction(()=>document.querySelector('.dsh-ssh-sftp-pathbar input').value==='/paused')
-    await table.locator('[role="row"]').first().click()
+    await table.locator('[role="row"].is-file').first().click()
     await page.getByText('preview body',{exact:true}).waitFor()
     await page.evaluate(()=>window.cd('/while-preview'));await page.waitForTimeout(350)
     assert.equal(await page.getByText('preview body',{exact:true}).count(),1,'follow must not dismiss preview or draft')
@@ -216,8 +219,8 @@ try {
         const surface=page.locator('.dsh-ssh-dialog').last()
         await surface.waitFor()
         assert.ok(await surface.evaluate(el=>el.scrollWidth<=el.clientWidth+1),mode+' must not overflow')
-        assert.equal(await surface.evaluate(el=>getComputedStyle(el).borderRadius),'14px')
-        assert.equal(await surface.locator('header h2').first().evaluate(el=>getComputedStyle(el).fontSize),'16px')
+        assert.equal(await surface.evaluate(el=>getComputedStyle(el).borderRadius),width <= 680 ? '22px' : '24px')
+        assert.equal(await surface.locator('header h2').first().evaluate(el=>getComputedStyle(el).fontSize),'18px')
         await page.screenshot({path:`/tmp/ssh-dialog-${mode}-${width}-${dark?'dark':'light'}.png`})
       }
     }

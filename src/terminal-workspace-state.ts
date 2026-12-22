@@ -39,6 +39,20 @@ export interface TerminalWorkspaceState {
 }
 const cache = new Map<string, TerminalWorkspaceState>()
 const memory = new Map<string, string>()
+/** Discover only this browser tab's pre-shared manual terminal snapshots. */
+export function previousDeskScopes(): Set<string> {
+  const scopes = new Set<string>()
+  const collect = (key: string | null): void => {
+    const match = key?.match(/^dsh-ssh:(?:terminal-desk:v[12]|workbench:v1):(.+)$/)
+    if (match?.[1]) scopes.add(match[1])
+  }
+  for (const key of memory.keys()) collect(key)
+  try {
+    const storage = globalThis.sessionStorage
+    if (storage) for (let i = 0; i < storage.length; i++) collect(storage.key(i))
+  } catch { /* The in-memory snapshots still work when browser storage is blocked. */ }
+  return scopes
+}
 const key = (scope: string, profile: string): string => 'dsh-ssh:terminals:v1:' + JSON.stringify([scope, profile])
 export function readWorkbenchState(scope: string): { hosts: string[]; target: { profileId: string; path: string } | null } {
   const value = read('dsh-ssh:workbench:v1:' + scope)

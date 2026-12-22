@@ -73,7 +73,7 @@ try {
     const page = await browser.newPage()
     const errors = []; page.on('pageerror', e => errors.push(e.message))
     await page.goto(`http://127.0.0.1:${server.address().port}/${strict ? '?strict' : ''}`)
-    await page.locator('.dsh-ssh-sidebar-title').click()
+    assert.equal(await page.locator('.dsh-ssh-sidebar-title').getAttribute('aria-expanded'), 'true')
     await page.locator('.dsh-ssh-sidebar-note').waitFor()
     await mount(['h'])
     await page.getByRole('button').filter({ has: page.getByText('fnos', { exact: true }) }).waitFor({ timeout: 1500 })

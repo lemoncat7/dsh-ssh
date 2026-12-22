@@ -13,7 +13,7 @@ test('legacy host keeps conversation priority registration', () => {
   assert.equal(registerMainPanel(ctx, 'plugin', -2, render), dispose)
 })
 
-test('new host uses the conversation seat to preserve session highlight and never resets another panel on close', () => {
+test('host without root slot introspection keeps the conversation seat', () => {
   const calls = []
   const ctx = {
     layout: { selectPanel: id => calls.push(['select', id]) },
@@ -23,6 +23,24 @@ test('new host uses the conversation seat to preserve session highlight and neve
   dispose()
   assert.deepEqual(calls, [
     ['inject', 'main.conversation'], ['register', { name: 'main.conversation', priority: -2 }], ['select', null], ['dispose'],
+  ])
+})
+
+test('session-remounting host keeps the workspace in the root conversation entry until disposed', () => {
+  const calls = []
+  const ctx = {
+    layout: { selectPanel: id => calls.push(['select', id]) },
+    slots: {
+      spec: name => name === 'main' ? { kind: 'keyed', scope: 'root' } : { kind: 'single', scope: 'session-maybe' },
+      inject: (name, fn) => { calls.push(['inject', name]); return fn() },
+      register: options => { calls.push(['register', options]); return () => calls.push(['dispose']) },
+    },
+  }
+  const dispose = registerMainPanel(ctx, 'plugin', -2, () => null)
+  dispose()
+  dispose()
+  assert.deepEqual(calls, [
+    ['inject', 'main'], ['register', { name: 'main', key: 'conversation', priority: -2 }], ['select', null], ['dispose'],
   ])
 })
 

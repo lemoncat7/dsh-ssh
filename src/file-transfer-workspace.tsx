@@ -47,6 +47,9 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
   const [activeTabId, setActiveTabId] = useState(() => tabs[0]?.id ?? 'transfer-1')
   const [connectionsOpen, setConnectionsOpen] = useState(false)
   const [accessOpen, setAccessOpen] = useState(false)
+  // A permission dialog belongs to the session it was opened for. Keep the
+  // transfer tabs and their live directory connections when switching chats.
+  useEffect(() => { setAccessOpen(false) }, [access.sessionId])
   const [conflictJob, setConflictJob] = useState<TransferJobView>()
   const [dragSource, setDragSource] = useState<TransferDragSource>()
   const [error, setError] = useState<string>()
@@ -400,17 +403,18 @@ function FileAccessDialog({ endpoints: allEndpoints, access, onClose, uploadConc
   return <Dialog scroll="custom" className="dsh-ssh-file-access-dialog" title={t("file-transfer-workspace.sessionAccess2")} subtitle={t("file-transfer-workspace.manageTheRemoteFileConnectionsAvailableToThisSession")} onClose={onClose}>
     <div className="dsh-ssh-file-access-body dsh-ssh-scroll-surface">
       {access.error && <p className="dsh-ssh-inline-error" role="alert">{access.error}</p>}
-      <section className="dsh-ssh-file-access-section" aria-labelledby="dsh-ssh-file-access-connections">
+      {!value && !access.loading && !access.error && <p>{t('client.availableRemotesAppearOnceASessionIsOpen')}</p>}
+      {(value || access.loading) && <section className="dsh-ssh-file-access-section" aria-labelledby="dsh-ssh-file-access-connections">
         <header><span><strong id="dsh-ssh-file-access-connections">{t("file-transfer-workspace.fileConnections")}</strong><small>{t("file-transfer-workspace.letTheCurrentSessionBrowseSelectedFtpFtpsOr")}</small></span><i>{mounted.toString().padStart(2, '0')} / {endpoints.length.toString().padStart(2, '0')}</i></header>
         <div className="dsh-ssh-file-access-list">{access.loading ? <FileAccessSkeleton /> : endpoints.length === 0 ? <div className="dsh-ssh-file-access-empty"><strong>{t("file-transfer-workspace.noConnectionsAvailable")}</strong><small>{t("file-transfer-workspace.addAnFtpInFileTransferFirstOrAdd")}</small></div> : endpoints.map(endpoint => <FileAccessEndpoint key={endpoint.id} endpoint={endpoint} enabled={value?.fileEndpointIds.includes(endpoint.id) ?? false} onToggle={() => toggle(endpoint.id)} />)}</div>
-      </section>
-      <section className="dsh-ssh-file-access-section is-options" aria-labelledby="dsh-ssh-file-access-policy">
+      </section>}
+      {value && <section className="dsh-ssh-file-access-section is-options" aria-labelledby="dsh-ssh-file-access-policy">
         <header><span><strong id="dsh-ssh-file-access-policy">{t("file-transfer-workspace.accessPolicy")}</strong><small>{t("file-transfer-workspace.filePermissionsAreSeparateFromSshCommandAndTerminal")}</small></span></header>
         <div className="dsh-ssh-file-access-options">
           <div className="dsh-ssh-file-access-policy-row"><span><strong>{t("file-transfer-workspace.fileOperationPermissions")}</strong><small>{t("file-transfer-workspace.browseModeDoesNotExposeCrossEndpointTransferTools")}</small></span><FilePermissionPicker value={value?.filePermission ?? 'browse'} onChange={access.setFilePermission} /></div>
           <div className="dsh-ssh-file-access-policy-row"><span><strong>{t("file-transfer-workspace.confirmBeforeTransfer")}</strong><small>{t("file-transfer-workspace.requireDshApprovalWhenTheAiStartsATransfer")}</small></span><FileApprovalSwitch checked={value?.requireFileApproval ?? true} onChange={access.setRequireFileApproval} /></div>
         </div>
-      </section>
+      </section>}
       <section className="dsh-ssh-file-access-section is-options" aria-labelledby="dsh-ssh-transfer-concurrency">
         <header><span>
           <strong id="dsh-ssh-transfer-concurrency">{t('file-transfer-workspace.sftpConcurrency')}</strong>

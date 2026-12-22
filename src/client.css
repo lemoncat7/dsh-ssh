@@ -391,6 +391,16 @@ body[data-ds-dark-theme] :is(
   color: var(--ssh-text);
   background: var(--ssh-hover);
 }
+.dsh-ssh-sidebar-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 6px;
+}
+.dsh-ssh-sidebar-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
 .dsh-ssh-rail-button {
   display: grid;
   place-items: center;

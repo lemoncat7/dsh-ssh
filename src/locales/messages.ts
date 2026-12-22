@@ -105,7 +105,7 @@ export const messages = {
   "desk.catalogueHint": {"zh": "单击主机展开／收起固定目录，双击或 Enter 打开终端；挂载单独控制 AI 权限。", "en": "Click a host to toggle pinned directories; double-click or Enter to open a terminal. Mount buttons control AI access separately."},
   "desk.accessHint": {"zh": "查看当前会话的挂载与权限，切换终端不会改变授权", "en": "Review current session mounts and permissions. Switching terminals does not change access."},
   "desk.aiMounts": {"zh": "AI 挂载 {0}", "en": "AI mounts {0}"},
-  'terminal-session.retentionHint': { zh: '离开工作台保留连接；返回可继续操作。离开后无输入、输出或订阅满 30 分钟会回收。关闭标签或断开连接会立即结束终端。', en: 'Leaving keeps the terminal connected. Return to resume. Detached terminals expire after 30 minutes without input, output or subscribers. Closing a tab or disconnecting ends the terminal.' },
+  'terminal-session.retentionHint': { zh: '同一浏览器标签页内，切换聊天会保留手动终端。AI 权限随聊天切换。离开工作台后，无输入、输出或订阅满 30 分钟会回收。关闭终端标签或断开连接会立即结束终端。', en: 'Manual terminals stay open across chats in this browser tab. AI permissions follow the selected chat. Detached terminals expire after 30 minutes without input, output or subscribers. Closing a terminal tab or disconnecting ends the terminal.' },
   'connection.timeout': { zh: 'SSH 连接超时', en: 'SSH connection timeout' },
   'connection.timeoutMs': { zh: '连接超时（ms）', en: 'Connection timeout (ms)' },
   'connection.timeoutHint': { zh: '包含握手和认证等待，测试连接同样生效；不限制终端使用时长。', en: 'Includes handshake and authentication, including connection tests. Does not limit terminal lifetime.' },
@@ -415,13 +415,9 @@ export const messages = {
     "zh": "已挂载",
     "en": "Mounted"
   },
-  "client.another": {
-    "zh": "还有",
-    "en": "Another"
-  },
-  "client.availableHosts": {
-    "zh": "个可用连接",
-    "en": "available connections"
+  "client.showMoreRemotes": {
+    "zh": "显示更多（{0}）",
+    "en": "Show more ({0})"
   },
   "client.backToSession": {
     "zh": "返回会话",

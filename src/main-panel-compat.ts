@@ -4,27 +4,24 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 
+export type WorkspaceProps = Pick<PropsRuntime<'conversation'>, 'useSessions' | 'useWorkspaces'>
+
 /** Keep host-version differences at the navigation boundary, not in pages. */
 export function registerMainPanel(
   ctx: Context,
-  id: string,
+  _id: string,
   priority: number,
-  render: (props: PropsRuntime<'conversation'>) => JSX.Element,
+  render: (props: WorkspaceProps) => JSX.Element,
   onHidden: () => void = () => {},
 ): () => void {
   const layout = ctx.layout as unknown as { selectPanel?: (id: string | null) => void }
   if (typeof layout.selectPanel !== 'function') {
     return ctx.slots.register({ name: 'conversation', priority }, render)
   }
-  // SSH manages the current session's mounts. Use its conversation seat,
-  // not a global main panel (which deliberately clears sidebar selection).
-  const slots = ctx.slots as unknown as {
-    inject(name: string, effect: () => () => void): () => void
-    register(options: { name: 'main.conversation'; priority: number }, component: typeof render): () => void
-  }
+  const slots = ctx.slots
   let disposed = false
   let generation = 0
-  const Body = (props: PropsRuntime<'conversation'>): JSX.Element => {
+  const Body = (props: WorkspaceProps): JSX.Element => {
     useEffect(() => {
       const current = ++generation
       return () => {
@@ -34,7 +31,13 @@ export function registerMainPanel(
     }, [])
     return render(props)
   }
-  const remove = slots.inject('main.conversation', () => slots.register({ name: 'main.conversation', priority }, Body))
+  // The host remounts main.conversation on each session switch. While SSH is
+  // open, use the same conversation selection one level up, where the host
+  // keeps the component alive and supplies the global session/workspace hooks.
+  const main = slots.spec?.('main')
+  const remove = main?.kind === 'keyed' && main.scope === 'root' && slots.spec('main.conversation')?.scope === 'session-maybe'
+    ? slots.inject('main', () => slots.register({ name: 'main', key: 'conversation', priority }, Body))
+    : slots.inject('main.conversation', () => slots.register({ name: 'main.conversation', priority }, Body))
   const dispose = (): void => { if (disposed) return; disposed = true; remove() }
   try { layout.selectPanel(null) } catch (error) { dispose(); throw error }
   // Removing our override restores the conversation. Never navigate during

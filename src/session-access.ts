@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { loadInjection, saveMountMode, saveSessionAccess, type InjectionView } from './client-api.js'
 import type { MountMode } from './domain.js'
 import { publishSessionAccess } from './session-access-channel.js'
 import { mountedProjects, withMountedProfiles } from './project-mounts.js'
 
 export interface SessionAccessState {
+  sessionId: string | undefined
   value: InjectionView | null
   loading: boolean
   saving: boolean
@@ -29,57 +30,76 @@ export function useSessionAccess(sessionId?: string): SessionAccessState {
   const [error, setError] = useState<string>()
   const valueRef = useRef<InjectionView | null>(null)
   const confirmedRef = useRef<InjectionView | null>(null)
-  const sessionRef = useRef(sessionId)
-  const queueRef = useRef<Promise<unknown>>(Promise.resolve())
-  const pendingRef = useRef(0)
-  sessionRef.current = sessionId
+  // A new visit to A after A → B → A must reject callbacks from the first visit.
+  const visit = useMemo(() => ({ sessionId }), [sessionId])
+  const active = useRef<typeof visit>()
+  const reads = useRef(0)
+  const writes = useRef(new Map<string, Promise<InjectionView>>())
 
-  useEffect(() => {
-    let cancelled = false
+  const refresh = useCallback(async (): Promise<void> => {
+    if (!sessionId || active.current !== visit) return
+    const revision = ++reads.current
+    const current = (): boolean => active.current === visit && revision === reads.current
+    try {
+      // Only wait for saves to this session. An old session's slow save must
+      // neither block the new one nor race a read when switching back.
+      await writes.current.get(sessionId)?.catch(() => {})
+      if (!current()) return
+      const next = await loadInjection(sessionId) ?? emptyAccess(sessionId)
+      if (!current() || next.sessionId !== sessionId) return
+      valueRef.current = next
+      confirmedRef.current = next
+      setValue(next)
+      setError(undefined)
+      publishSessionAccess(next)
+    } catch (reason) {
+      if (current()) setError(errorMessage(reason))
+    } finally {
+      if (current()) setLoading(false)
+    }
+  }, [sessionId, visit])
+
+  useLayoutEffect(() => {
+    active.current = visit
     valueRef.current = null
     confirmedRef.current = null
     setValue(null)
     setError(undefined)
     setSaving(false)
     setLoading(sessionId !== undefined)
-    if (sessionId === undefined) return () => { cancelled = true }
-    void loadInjection(sessionId).then(stored => {
-      if (cancelled) return
-      const next = stored ?? emptyAccess(sessionId)
-      valueRef.current = next
-      confirmedRef.current = next
-      setValue(next)
-      publishSessionAccess(next)
-    }).catch(reason => { if (!cancelled) setError(errorMessage(reason)) }).finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [sessionId])
+    void refresh()
+    return () => { active.current = undefined }
+  }, [sessionId, visit, refresh])
 
   const commit = useCallback(async (
     id: string, save: () => Promise<InjectionView>, optimistic?: InjectionView,
   ): Promise<InjectionView> => {
+    if (active.current !== visit || id !== sessionId || valueRef.current?.sessionId !== id) throw new Error('No active SSH session')
+    reads.current++
     if (optimistic) {
       valueRef.current = optimistic
       setValue(optimistic)
       publishSessionAccess(optimistic)
     }
     setError(undefined)
-    pendingRef.current += 1
     setSaving(true)
-    const request = queueRef.current.catch(() => undefined).then(save)
-    queueRef.current = request
+    const previous = writes.current.get(id)
+    const request = (previous ?? Promise.resolve()).catch(() => undefined).then(save)
+    writes.current.set(id, request)
     try {
       const stored = await request
-      if (sessionRef.current === stored.sessionId) confirmedRef.current = stored
-      if (sessionRef.current === stored.sessionId && queueRef.current === request) {
+      if (stored.sessionId !== id) throw new Error('SSH session changed')
+      if (active.current === visit) confirmedRef.current = stored
+      if (active.current === visit && writes.current.get(id) === request) {
         valueRef.current = stored
         setValue(stored)
         publishSessionAccess(stored)
       }
       return stored
     } catch (reason) {
-      if (optimistic && sessionRef.current === id) {
+      if (optimistic && active.current === visit) {
         setError(errorMessage(reason))
-        if (queueRef.current === request && confirmedRef.current) {
+        if (writes.current.get(id) === request && confirmedRef.current) {
           valueRef.current = confirmedRef.current
           setValue(confirmedRef.current)
           publishSessionAccess(confirmedRef.current)
@@ -87,49 +107,42 @@ export function useSessionAccess(sessionId?: string): SessionAccessState {
       }
       throw reason
     } finally {
-      pendingRef.current = Math.max(0, pendingRef.current - 1)
-      if (sessionRef.current === id && pendingRef.current === 0) setSaving(false)
+      if (writes.current.get(id) === request) {
+        writes.current.delete(id)
+        if (active.current === visit) setSaving(false)
+      }
     }
-  }, [])
+  }, [sessionId, visit])
 
   const replace = useCallback((next: InjectionView): Promise<InjectionView> =>
     commit(next.sessionId, () => saveSessionAccess(next), next), [commit])
 
   const update = useCallback((patch: Partial<InjectionView>, changeMounts = false): void => {
-    const currentSessionId = sessionRef.current
-    if (currentSessionId === undefined) return
-    const current = valueRef.current ?? emptyAccess(currentSessionId)
+    const current = valueRef.current
+    if (!current || active.current !== visit || current.sessionId !== sessionId) return
     if (changeMounts && current.mountMode === 'inherit') {
       const { mountSource, ...access } = current
       if (!mountSource) { setError('项目挂载信息已变化，请刷新后重试'); return }
-      const next: InjectionView = { ...access, ...patch, sessionId: currentSessionId, mountMode: 'independent' }
+      const next: InjectionView = { ...access, ...patch, mountMode: 'independent' }
       delete next.mountSource
-      void commit(currentSessionId, () => saveSessionAccess(next, mountSource), next).catch(() => {})
+      void commit(current.sessionId, () => saveSessionAccess(next, mountSource), next).catch(() => {})
       return
     }
-    void replace({ ...current, ...patch, sessionId: currentSessionId }).catch(() => {})
-  }, [commit, replace])
+    void replace({ ...current, ...patch }).catch(() => {})
+  }, [commit, replace, sessionId, visit])
 
+  const switching = active.current !== visit
   return {
-    value, loading, saving, error,
+    sessionId,
+    value: switching ? null : value,
+    loading: switching ? sessionId !== undefined : loading,
+    saving: !switching && saving,
+    error: switching ? undefined : error,
     setMountMode: (workspaceId, mode) => {
-      const id = sessionRef.current
-      if (id === undefined) return Promise.reject(new Error('No active SSH session'))
-      return commit(id, () => saveMountMode(id, workspaceId, mode))
+      if (!sessionId) return Promise.reject(new Error('No active SSH session'))
+      return commit(sessionId, () => saveMountMode(sessionId, workspaceId, mode))
     },
-    refresh: async () => {
-      const id = sessionRef.current
-      if (!id) return
-      try {
-        const pending = queueRef.current
-        await pending.catch(() => {})
-        if (id !== sessionRef.current || pending !== queueRef.current) return
-        const current = valueRef.current
-        const next = await loadInjection(id) ?? emptyAccess(id)
-        if (id !== sessionRef.current || pending !== queueRef.current || current !== valueRef.current) return
-        valueRef.current = next; confirmedRef.current = next; setValue(next); publishSessionAccess(next)
-      } catch (reason) { if (id === sessionRef.current) setError(errorMessage(reason)) }
-    },
+    refresh,
     setProfiles: profileIds => {
       const current = valueRef.current
       if (current) update(withMountedProfiles(current, profileIds), true)
@@ -152,9 +165,8 @@ export function useSessionAccess(sessionId?: string): SessionAccessState {
       update({ workingDirectories, workingProjectIds, mountedProjectIds: Object.fromEntries(current.profileIds.map(id => [id, id === profileId ? nextIds : mountedProjects(current, id)])) }, true)
     },
     setDirectory: (profileId, path, projectId) => {
-      const currentSessionId = sessionRef.current
-      if (currentSessionId === undefined) return
-      const current = valueRef.current ?? emptyAccess(currentSessionId)
+      const current = valueRef.current
+      if (!current) return
       const workingDirectories = { ...current.workingDirectories }
       const workingProjectIds = { ...current.workingProjectIds }
       if (path === undefined) delete workingDirectories[profileId]

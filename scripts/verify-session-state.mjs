@@ -100,8 +100,8 @@ try{
   console.log('activity passed',width)
   if(process.env.SSH_ACTIVITY_ONLY==='1'){assert.deepEqual(errors,[]);await page.close();continue}
   await page.goto(base+'/?groups')
-  if(width===375)await page.getByRole('button',{name:'主机',exact:true}).click()
-  const mounted=page.getByRole('button',{name:'Mounted 1',exact:true}),other=page.getByRole('button',{name:'Other 1',exact:true})
+  await page.getByRole('tab',{name:'主机与项目',exact:true}).click()
+  const mounted=page.getByRole('button',{name:'Mounted',exact:true}),other=page.getByRole('button',{name:'Other',exact:true})
   await mounted.waitFor();await page.waitForFunction(()=>document.querySelector('.dsh-ssh-tree-host-row.is-active strong')?.textContent==='Mounted host')
   assert.equal(await mounted.getAttribute('aria-expanded'),'true');assert.equal(await other.getAttribute('aria-expanded'),'false')
   await mounted.click();await page.evaluate(()=>window.repeatGroups())

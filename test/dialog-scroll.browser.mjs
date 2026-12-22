@@ -87,7 +87,7 @@ function App(){const[mode,setMode]=useState('none');window.show=setMode;const cl
 {mode==='long-confirm'&&<Dialog variant="confirmation" title="删除确认" subtitle={'确认信息很长，需要滚动查看。'.repeat(80)} onClose={close}><div className="dsh-ssh-dialog-actions"><button onClick={close}>取消</button><button onClick={done}>确认</button></div></Dialog>}
 {mode==='layout'&&<LayoutReductionDialog tab={{layout:{direction:'horizontal',first:{direction:'vertical',first:1,second:2},second:{direction:'vertical',first:3,second:4}},focused:1,panes:[1,2,3,4].map(id=>({id,path:'/srv/project',phase:'ready'}))}} count={1} busy={false} onClose={close} onConfirm={done}/>}
 {mode==='terminal'&&<NewDeskTerminal profiles={profiles} onOpen={done} onTemporary={done} onClose={close}/>}
-{mode==='desk'&&<TerminalDesk scope="fixture" profiles={[{...profile,hostFingerprint:'SHA256:'+'x'.repeat(44)}]} active={false} request={{serial:1,target:{profileId:'demo',path:'~'},filesOnly:true}} onManage={noop}/>}
+{mode==='desk'&&<TerminalDesk legacyScope="fixture" profiles={[{...profile,hostFingerprint:'SHA256:'+'x'.repeat(44)}]} active={false} request={{serial:1,target:{profileId:'demo',path:'~'},filesOnly:true}} onManage={noop}/>}
 {mode==='workspace'&&<TerminalWorkspace scope="fixture" profile={profile} path="~" onConnected={noop}/>}
 {mode==='sync'&&<SyncSetupDialog initial={{tokenConfigured:false,encryptionConfigured:false,autoSync:false}} onClose={close} onUpdated={done}/>}
 {mode==='sync-saved'&&<SyncSetupDialog initial={{tokenConfigured:true,encryptionConfigured:true,githubLogin:'fixture',gistId:'d'.repeat(32)}} onClose={close} onUpdated={noop}/>}

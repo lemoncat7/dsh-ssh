@@ -1,4 +1,4 @@
-import { BrowserTerminalHandle, readTerminalStorage, writeTerminalStorage, readWorkbenchState } from './terminal-workspace-state.js'
+import { BrowserTerminalHandle, previousDeskScopes, readTerminalStorage, writeTerminalStorage, readWorkbenchState } from './terminal-workspace-state.js'
 
 import type { TemporaryTerminalView } from './client-api.js'
 
@@ -49,12 +49,28 @@ export class TerminalDeskState {
   private revision = 0
   private listeners = new Set<() => void>()
   private readonly key: string
-  constructor(readonly scope: string) {
-    this.key = 'dsh-ssh:terminal-desk:v2:' + scope
-    const saved = readTerminalStorage(this.key), legacy = readTerminalStorage('dsh-ssh:terminal-desk:v1:' + scope)
+  constructor(scope: string, storage: 'browser' | 'session' = 'session') {
+    this.key = storage === 'browser' ? 'dsh-ssh:terminal-desk:v3' : 'dsh-ssh:terminal-desk:v2:' + scope
+    const saved = readTerminalStorage(this.key)
+    const terminalIds = new Set<string>()
+    if (Array.isArray(saved?.tabs)) this.restore(saved.tabs, saved.activeId, terminalIds)
+    else {
+      // Migrate once, prioritising the current chat. A saved empty desk is
+      // authoritative, so closing tabs never resurrects old connections.
+      this.restorePrevious(scope, terminalIds)
+      if (storage === 'browser') for (const other of previousDeskScopes()) {
+        if (this.tabs.length >= 32) break
+        if (other !== scope) this.restorePrevious(other, terminalIds)
+      }
+    }
+    this.save()
+  }
+  private restorePrevious(scope: string, terminalIds: Set<string>): void {
+    const saved = readTerminalStorage('dsh-ssh:terminal-desk:v2:' + scope)
     let rows: any[] = [], active = saved?.activeId
     if (Array.isArray(saved?.tabs)) rows = saved.tabs
     else {
+      const legacy = readTerminalStorage('dsh-ssh:terminal-desk:v1:' + scope)
       let previous: any[] = []
       if (Array.isArray(legacy?.tabs)) { previous = legacy.tabs; active = legacy.view?.focused }
       else for (const host of readWorkbenchState(scope).hosts) {
@@ -64,12 +80,21 @@ export class TerminalDeskState {
       // Each old tab stays independent, including tabs previously displayed side by side.
       rows = previous.map(tab => ({ ...tab, panes: [tab], layout: tab.id, focused: tab.id, filesOnly: false }))
     }
+    this.restore(rows, active, terminalIds)
+  }
+  private restore(rows: any[], active: number, terminalIds: Set<string>): void {
+    const append = this.tabs.length > 0
     const tabIds = new Set<number>(), paneIds = new Set<number>()
     for (const row of rows.slice(0, 32)) {
-      if (!Number.isSafeInteger(row?.id) || row.id < 1 || tabIds.has(row.id) || typeof row.profileId !== 'string' || typeof row.path !== 'string' || !Array.isArray(row.panes)) continue
+      if (this.tabs.length >= 32) break
+      if (row?.temporary || !Number.isSafeInteger(row?.id) || row.id < 1 || tabIds.has(row.id) || typeof row.profileId !== 'string' || typeof row.path !== 'string' || !Array.isArray(row.panes)) continue
       const panes: DeskPane[] = []
       for (const pane of row.panes.slice(0, 4)) {
         if (!Number.isSafeInteger(pane?.id) || pane.id < 1 || paneIds.has(pane.id) || typeof pane.path !== 'string') continue
+        if (typeof pane.terminalId === 'string' && pane.terminalId) {
+          if (terminalIds.has(pane.terminalId)) continue
+          terminalIds.add(pane.terminalId)
+        }
         paneIds.add(pane.id)
         panes.push({ id: pane.id, profileId: row.profileId, path: pane.path, label: typeof pane.label === 'string' ? pane.label : undefined, directory: typeof pane.directory === 'string' ? pane.directory : undefined, handle: new BrowserTerminalHandle(typeof pane.terminalId === 'string' ? pane.terminalId : undefined, this.save), autoConnect: false, phase: 'idle' })
       }
@@ -78,16 +103,23 @@ export class TerminalDeskState {
       const seen = new Set<number>()
       let layout = pruneLayout(row.layout, new Set(panes.map(pane => pane.id)), seen)
       for (const pane of panes) if (!seen.has(pane.id)) layout = layout === undefined ? pane.id : { direction: 'horizontal', first: layout, second: pane.id }
-      this.tabs.push({ id: row.id, profileId: row.profileId, path: row.path, label: typeof row.label === 'string' ? row.label : undefined, panes, layout: layout!, focused: panes.some(pane => pane.id === row.focused) ? row.focused : panes[0]!.id, filesOnly: row.filesOnly === true })
-    }
-    for (const tab of this.tabs) {
+      const tab: DeskTab = { id: row.id, profileId: row.profileId, path: row.path, label: typeof row.label === 'string' ? row.label : undefined, panes, layout: layout!, focused: panes.some(pane => pane.id === row.focused) ? row.focused : panes[0]!.id, filesOnly: row.filesOnly === true }
       const order = deskPaneRects(tab.layout).sort((a, b) => a.top - b.top || a.left - b.left).map(rect => rect.id)
       tab.panes.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+      if (append) {
+        // Local tab and pane numbers used to start at one in every chat.
+        const focused = tab.panes.find(pane => pane.id === tab.focused)!
+        for (const pane of tab.panes) pane.id = ++this.serial
+        tab.id = tab.panes[0]!.id
+        tab.focused = focused.id
+      }
       tab.layout = fixedLayout(tab.panes.map(pane => pane.id), deskLayoutMode(tab))
+      this.tabs.push(tab)
     }
-    this.serial = Math.max(0, ...tabIds, ...paneIds)
-    this.activeId = tabIds.has(active) ? active : this.tabs[0]?.id ?? 0
-    this.save()
+    if (!append) {
+      this.serial = Math.max(0, ...tabIds, ...paneIds)
+      this.activeId = tabIds.has(active) ? active : this.tabs[0]?.id ?? 0
+    }
   }
   get activeTab(): DeskTab | undefined { return this.tabs.find(tab => tab.id === this.activeId) }
   get currentPane(): DeskPane | undefined { const tab = this.activeTab; return tab?.panes.find(pane => pane.id === tab.focused) }
@@ -161,9 +193,7 @@ export class TerminalDeskState {
     return this.removePanes(this.tabs.filter(tab => ids.includes(tab.id)).flatMap(tab => tab.panes.map(pane => pane.id)), remove)
   }
 }
-const desks = new Map<string, TerminalDeskState>()
-export function terminalDesk(scope: string): TerminalDeskState {
-  let state = desks.get(scope)
-  if (!state) { state = new TerminalDeskState(scope); desks.set(scope, state) }
-  return state
+let desk: TerminalDeskState | undefined
+export function terminalDesk(legacyScope: string): TerminalDeskState {
+  return desk ??= new TerminalDeskState(legacyScope, 'browser')
 }

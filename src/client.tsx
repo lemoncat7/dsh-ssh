@@ -68,13 +68,14 @@ import { ProfileDeleteDialog, ProfileEditor } from './profile-editor.js'
 import { FileTransferWorkspace } from './file-transfer-workspace.js'
 import fileTransferCss from './file-transfer-workspace.css'
 import { createDockedPanel, supportsDockedPanels } from './docked-panel-compat.js'
-import { registerMainPanel } from './main-panel-compat.js'
+import { registerMainPanel, type WorkspaceProps } from './main-panel-compat.js'
 import { dismissWorkbenchSidebar, observeActiveTab, observeWorkbenchClearance } from './workbench-layout.js'
 
 const PLUGIN_ID = '@lemoncat7/dsh-ssh'
 const STYLE_ID = `${PLUGIN_ID}/client`
+const SIDEBAR_REMOTE_LIMIT = 3
+const WORKBENCH_PAGE_KEY = 'dsh-ssh:page:v3'
 type SidebarActionProps = PropsRuntime<'sidebar.footer.action'>
-type ConversationProps = PropsRuntime<'conversation'>
 
 interface RemoteController {
   open(profileId?: string): void
@@ -132,7 +133,7 @@ function createController(ctx: ClientContext, beforeOpen: () => void): RemoteCon
       notify()
     },
     toggle() { if (dispose === undefined) controller.open(); else controller.close() },
-    close() { if (dispose === undefined) return; const current = dispose; dispose = undefined; current(); notify() },
+    close() { if (dispose === undefined) return; const current = dispose; dispose = undefined; selected = undefined; current(); notify() },
     isOpen: () => dispose !== undefined,
     selected: () => selected,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
@@ -279,7 +280,8 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
   sidebarSession.current = currentSessionId
   const sidebarGeneration = useRef(0)
   const sidebarAccessVersion = useRef(0)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
+  const [showAll, setShowAll] = useState(false)
   const remoteOpen = useSyncExternalStore(props.controller.subscribe, props.controller.isOpen)
   const activityOpen = useSyncExternalStore(
     props.activityController.subscribe,
@@ -307,13 +309,15 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
   }, [currentSessionId, remoteOpen, refreshSidebar])
   useWorkspaceRefresh(refreshSidebar)
   const availableProfiles = currentSessionId === undefined ? [] : sessionRemotes(injection?.sessionId === currentSessionId ? injection : null, profiles, ftpProfiles)
+  const hasMore = availableProfiles.length > SIDEBAR_REMOTE_LIMIT
+  useEffect(() => { setShowAll(false) }, [currentSessionId])
+  useEffect(() => { if (!hasMore || !open) setShowAll(false) }, [hasMore, open])
   useEffect(() => {
     if (currentSessionId === undefined || !canSubscribeActivity(currentSessionId, injection)) return
     const source = new EventSource(activityEventStreamUrl(currentSessionId))
     const opened = (raw: Event): void => {
       const event = parseTerminalOpenedEvent(raw)
-      if (event === undefined || event.sessionId !== currentSessionId) return
-      props.controller.close()
+      if (event === undefined || event.sessionId !== currentSessionId || sidebarSession.current !== currentSessionId) return
       props.activityController.open(currentSessionId, event.profileId, 'terminals')
     }
     source.addEventListener('terminal-opened', opened)
@@ -321,7 +325,7 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
       source.removeEventListener('terminal-opened', opened)
       source.close()
     }
-  }, [currentSessionId, injection?.sessionId, injection?.permission, props.activityController, props.controller])
+  }, [currentSessionId, injection?.sessionId, injection?.permission, props.activityController])
   const openActivity = (profileId?: string): void => {
     if (currentSessionId === undefined) return
     props.controller.close()
@@ -353,17 +357,20 @@ function RemoteSidebar(props: SidebarActionProps & { controller: RemoteControlle
       <button type="button" className="dsh-ssh-sidebar-panel" onClick={openWorkspace}><ServerGlyph /><span>{t("client.sshPanel")}</span></button>
       {currentSessionId === undefined ? <p className="dsh-ssh-sidebar-note">{t("client.availableRemotesAppearOnceASessionIsOpen")}</p>
         : availableProfiles.length === 0 ? <p className="dsh-ssh-sidebar-note">{t("client.noRemotesGrantedToThisSession")}</p>
-          : availableProfiles.slice(0, 6).map(profile => <button type="button" data-ssh-interactive="choice" aria-pressed={activityOpen && props.activityController.selected(currentSessionId) === profile.id} className={`dsh-ssh-sidebar-row${activityOpen && props.activityController.selected(currentSessionId) === profile.id ? ' is-active' : ''}`} key={profile.id} onClick={() => openActivity(profile.id)}>
+          : (showAll ? availableProfiles : availableProfiles.slice(0, SIDEBAR_REMOTE_LIMIT)).map(profile => <button type="button" data-ssh-interactive="choice" aria-pressed={activityOpen && props.activityController.selected(currentSessionId) === profile.id} className={`dsh-ssh-sidebar-row${activityOpen && props.activityController.selected(currentSessionId) === profile.id ? ' is-active' : ''}`} key={profile.id} onClick={() => openActivity(profile.id)}>
             <span className="dsh-ssh-status-dot is-injected" aria-hidden="true" />
             <span className="dsh-ssh-sidebar-copy"><strong>{profile.name}</strong><small>{profile.host}</small></span>
             <span className="dsh-ssh-injected-mark">{profile.kind === 'ftp' ? profile.protocol === 'ftp' ? 'FTP' : 'FTPS' : t("client.mounted")}</span>
           </button>)}
-      {availableProfiles.length > 6 && <button type="button" className="dsh-ssh-sidebar-more" onClick={toggleActivity}>{t("client.another")} {availableProfiles.length - 6}  {t("client.availableHosts")}</button>}
+      {hasMore && <button type="button" className="dsh-ssh-sidebar-more" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+        <IconChevronDownOutline14 size={14} />
+        {showAll ? t('ui-components.collapse') : t('client.showMoreRemotes', [availableProfiles.length - SIDEBAR_REMOTE_LIMIT])}
+      </button>}
     </div>}
   </section>
 }
 
-function RemoteWorkspace(props: ConversationProps & { controller: RemoteController }): JSX.Element {
+function RemoteWorkspace(props: WorkspaceProps & { controller: RemoteController }): JSX.Element {
   const locale = useSshLocale()
   const tabsRef = useRef<HTMLElement>(null)
   const toolbarGlow = useBorderGlowSurface<HTMLElement>()
@@ -379,13 +386,21 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
   const [groupProxies, setGroupProxies] = useState<GroupProxy[]>([])
   const [editingGroup, setEditingGroup] = useState<string | null>(null)
   const [ftpProfiles, setFtpProfiles] = useState<FtpProfileView[]>([])
-  const [scope] = useState(() => String(sessionId ?? 'no-session'))
-  const [remembered] = useState(() => readWorkbenchState(scope))
-  const [target, setTarget] = useState<RemoteTarget | null>(() => props.controller.selected() === undefined ? remembered.target : { profileId: props.controller.selected()!, path: remembered.target && remembered.target.profileId === props.controller.selected() ? remembered.target.path : '~' })
+  const scope = String(sessionId ?? 'no-session')
+  const remembered = useMemo(() => readWorkbenchState(scope), [scope])
+  const [selection, setSelection] = useState<{ scope: string; target: RemoteTarget | null }>(() => {
+    const profileId = props.controller.selected()
+    return { scope, target: profileId && remembered.target?.profileId !== profileId ? { profileId, path: '~' } : remembered.target }
+  })
+  const target = selection.scope === scope ? selection.target : remembered.target
+  const setTarget = useCallback((target: RemoteTarget) => setSelection({ scope, target }), [scope])
   useEffect(() => { writeWorkbenchState(scope, remembered.hosts, target) }, [scope, remembered.hosts, target])
   type Page = 'hosts' | 'workspace' | 'transfer' | 'forwards' | 'vault' | 'proxies' | 'settings' | 'sync' | 'commands'
-  const [view, setView] = useState<Page>(() => { const stored = readTerminalStorage('dsh-ssh:page:v2:' + scope); return ['hosts', 'workspace', 'transfer', 'forwards', 'vault', 'proxies', 'settings', 'sync', 'commands'].includes(stored) ? stored : 'hosts' })
-  useEffect(() => { writeTerminalStorage('dsh-ssh:page:v2:' + scope, view) }, [scope, view])
+  const [view, setView] = useState<Page>(() => {
+    const stored = readTerminalStorage(WORKBENCH_PAGE_KEY) ?? readTerminalStorage('dsh-ssh:page:v2:' + scope)
+    return ['hosts', 'workspace', 'transfer', 'forwards', 'vault', 'proxies', 'settings', 'sync', 'commands'].includes(stored) ? stored : 'hosts'
+  })
+  useEffect(() => { writeTerminalStorage(WORKBENCH_PAGE_KEY, view) }, [view])
   useLayoutEffect(() => {
     if (tabsRef.current) return observeActiveTab(tabsRef.current)
   }, [view, locale])
@@ -405,8 +420,6 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
   const [refreshKey, setRefreshKey] = useState(0)
   const [error, setError] = useState<string>()
   const access = useSessionAccess(sessionId === undefined ? undefined : String(sessionId))
-  const openedSessionRef = useRef(sessionId)
-  const initialHostChosen = useRef(props.controller.selected() !== undefined || remembered.target !== null)
   const refreshGeneration = useRef(0)
   const refreshing = useRef<Promise<boolean | void>>()
   const refresh = useCallback((fresh = false): Promise<boolean | void> => {
@@ -419,7 +432,6 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
       const profilesReady = api<ProfileView[]>('/profiles', options).then(next => {
         if (generation !== refreshGeneration.current) return
         setProfiles(next)
-        setTarget(current => current !== null && next.some(item => item.id === current.profileId) ? current : null)
       })
       const [, ftp, credentials, proxies, groups] = await Promise.all([profilesReady, api<FtpProfileView[]>('/ftp-profiles', options), api<VaultEntryView[]>('/vault', options), api<ProxyEntryView[]>('/proxies', options), api<GroupProxy[]>('/group-proxies', options)])
       if (generation !== refreshGeneration.current) return false
@@ -434,29 +446,21 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
     void operation.finally(() => { if (refreshing.current === operation) refreshing.current = undefined })
     return operation
   }, [])
-  useEffect(() => {
-    const sync = (): void => {
-      const next = props.controller.selected()
-      if (next !== undefined) setTarget(current => ({ profileId: next, path: current?.profileId === next ? current.path : '~' }))
-    }
-    sync()
-    return props.controller.subscribe(sync)
-  }, [props.controller])
+  useEffect(() => props.controller.subscribe(() => {
+    const next = props.controller.selected()
+    if (next !== undefined) setTarget({ profileId: next, path: target?.profileId === next ? target.path : '~' })
+  }), [props.controller, setTarget, target])
   useEffect(() => { void refresh(true) }, [refresh, refreshKey])
   useWorkspaceRefresh(async () => {
     const [result] = await Promise.all([refresh(), access.refresh()])
     return result
   })
-  useEffect(() => {
-    if (openedSessionRef.current !== sessionId) props.controller.close()
-  }, [props.controller, sessionId])
   const selected = profiles.find(item => item.id === target?.profileId)
   useEffect(() => {
-    if (initialHostChosen.current || access.loading || profiles.length === 0) return
+    if (selected || access.loading || profiles.length === 0) return
     const mounted = profiles.find(profile => access.value?.profileIds.includes(profile.id)) ?? profiles[0]
     if (mounted) setTarget({ profileId: mounted.id, path: access.value?.workingDirectories[mounted.id] ?? '~' })
-    initialHostChosen.current = true
-  }, [access.loading, access.value, profiles])
+  }, [access.loading, access.value, profiles, selected, setTarget])
   const currentWorkspaceId = workspaceList.items.find((item: WorkspaceView) => sessionId !== undefined && item.sessionIds.includes(sessionId))?.workspaceId
   const subtitle = view === 'workspace' ? t('desk.openTerminals') : view === 'transfer' ? 'FTP · FTPS · SFTP'
     : selected === undefined ? t("client.selectAHost") : `${selected.username}@${selected.host}`
@@ -479,7 +483,7 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
       </nav>
     </header>
   const notice = error && <div className="dsh-ssh-banner is-error" role="alert"><span>{error}</span><button onClick={() => setError(undefined)} aria-label={t("client.close")}><IconCloseOutline16 size={16} /></button></div>
-  const catalogue = <RemoteWorkspaceTree catalogue active={view === 'hosts'} onOpen={openTerminal} onDeleteProfile={setDeleting}
+  const catalogue = <RemoteWorkspaceTree key={scope} catalogue active={view === 'hosts'} onOpen={openTerminal} onDeleteProfile={setDeleting}
         profiles={profiles}
         groupConfigs={groupProxies}
         onGroupProxy={setEditingGroup}
@@ -491,7 +495,7 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
         currentWorkspaceId={currentWorkspaceId === undefined ? undefined : String(currentWorkspaceId)}
         recentWorkspaceId={workspaceList.recentWorkspaceId === undefined ? undefined : String(workspaceList.recentWorkspaceId)}
         selected={target}
-        onSelect={next => { initialHostChosen.current = true; setTarget(next) }}
+        onSelect={setTarget}
         onProfiles={access.setProfiles}
         onMountMode={access.setMountMode}
         onToggleProject={access.toggleProject}
@@ -505,7 +509,6 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
         onCreateSession={async (project, workspaceId) => {
           const defaults = await api<{ permission: 'exec' | 'terminal'; requireCommandApproval: boolean }>('/session-defaults')
           await props.controller.createProjectSession(workspaceId, project, defaults.permission, defaults.requireCommandApproval)
-          props.controller.close()
         }}
         onNewProfile={() => setEditing('new')}
         onNewGroup={() => setEditingGroup('')}
@@ -516,7 +519,7 @@ function RemoteWorkspace(props: ConversationProps & { controller: RemoteControll
     {toolbar}{notice}
     <section className="dsh-ssh-page-body">
       <div hidden={view !== 'hosts'} className="dsh-ssh-catalogue-page">{(view === 'hosts' || catalogueMounted) && catalogue}</div>
-      <div hidden={view !== 'workspace'} className="dsh-ssh-desk-page">{(view === 'workspace' || deskMounted) && <TerminalDesk key={scope} scope={scope} profiles={profiles} active={view === 'workspace'} request={openRequest} onManage={() => setView('hosts')} />}</div>
+      <div hidden={view !== 'workspace'} className="dsh-ssh-desk-page">{(view === 'workspace' || deskMounted) && <TerminalDesk legacyScope={scope} profiles={profiles} active={view === 'workspace'} request={openRequest} onManage={() => setView('hosts')} />}</div>
       <div className="dsh-ssh-tool-page" hidden={view === 'hosts' || view === 'workspace' || view === 'transfer'}><div className="dsh-ssh-tool-card dsh-ssh-scroll-surface">
       {view === 'commands' && <CommandsPanel />}
       {view === 'vault' && <VaultPane entries={vaultEntries} onChanged={() => setRefreshKey(value => value + 1)} />}
