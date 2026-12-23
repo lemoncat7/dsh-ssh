@@ -1,6 +1,14 @@
 /** UI-only catalog. Selected English translations adapted from knownasmobin/dsh-ssh PR #2 (MIT).
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
+  "new-folder.title": { "zh": "新建文件夹", "en": "New folder" },
+  "new-folder.name": { "zh": "文件夹名称", "en": "Folder name" },
+  "new-folder.create": { "zh": "创建", "en": "Create" },
+  "new-folder.creating": { "zh": "正在创建…", "en": "Creating…" },
+  "new-folder.invalid": { "zh": "请输入单个文件夹名称，不能用 . 或 ..，不能包含路径分隔符、控制字符或首尾空格。", "en": "Use one folder name. Avoid . and .., path separators, control characters and surrounding spaces." },
+  "new-folder.exists": { "zh": "此处已有同名文件或文件夹，请换个名称。", "en": "A file or folder with this name already exists. Choose another name." },
+  "new-folder.permission": { "zh": "没有权限在此目录创建文件夹，请检查远端写入权限。", "en": "Permission denied. Check write access to this remote directory." },
+  "new-folder.rejected": { "zh": "远端拒绝创建文件夹，请检查名称和目录写入权限。", "en": "The server refused to create the folder. Check the name and write permissions." },
   "profile-editor.terminalPassword": { "zh": "AI 终端专用密码", "en": "Dedicated AI terminal password" },
   "profile-editor.terminalPasswordOff": { "zh": "不使用预设密码", "en": "No preset password" },
   "profile-editor.terminalPasswordHint": { "zh": "请选择密钥库中未用于 SSH 或 FTP 登录的密码。每次发送前需确认当前终端可信。绑定仅在本机生效，修改凭据后需重新选择。", "en": "Choose a vault password unused for SSH or FTP login. Confirm that you trust the terminal before each use. This local binding resets when the credential changes." },
@@ -1641,16 +1649,16 @@ export const messages = {
     "en": "File operation permissions"
   },
   "file-transfer-workspace.browseModeDoesNotExposeCrossEndpointTransferTools": {
-    "zh": "允许传输包含远端互传、会话目录内上传和下载；仅浏览不可传输",
-    "en": "Transfer includes remote copies and session-directory uploads/downloads; browse is read-only"
+    "zh": "允许传输后可新建文件夹、远端互传、上传和下载。仅浏览时只能查看。",
+    "en": "Allow transfer enables folder creation, remote copies, uploads and downloads. Browse is read-only."
   },
   "file-transfer-workspace.confirmBeforeTransfer": {
-    "zh": "传输前确认",
-    "en": "Confirm before transfer"
+    "zh": "操作前确认",
+    "en": "Confirm file operations"
   },
   "file-transfer-workspace.requireDshApprovalWhenTheAiStartsATransfer": {
-    "zh": "AI 发起传输时请求 DSH 授权",
-    "en": "Require DSH approval when the AI starts a transfer"
+    "zh": "AI 传输文件或新建文件夹前请求 DSH 授权",
+    "en": "Require DSH approval before the AI transfers files or creates a folder"
   },
   "file-transfer-workspace.savingChanges": {
     "zh": "正在保存更改",

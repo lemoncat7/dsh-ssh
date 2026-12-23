@@ -137,6 +137,10 @@ class ReusableSftpSession implements RemoteFileSystemSession {
     }, signal)
   }
 
+  createDirectory(requestedPath: string, signal?: AbortSignal): Promise<void> {
+    return this.run(() => mkdirSftp(this.sftp, expandHome(requestedPath, this.home)), signal)
+  }
+
   ensureDirectory(requestedPath: string, signal?: AbortSignal): Promise<void> {
     return this.run(async () => {
       const target = expandHome(requestedPath.trim() || '~', this.home).replaceAll('\\', '/')

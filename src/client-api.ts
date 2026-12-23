@@ -148,6 +148,12 @@ export function loadFileEndpointDirectory(paneId: string, endpointId: string, pa
   const query = new URLSearchParams({ paneId, endpointId }); if (path !== undefined) query.set('path', path)
   return api(`/file-transfer/directory?${query.toString()}`)
 }
+export interface FilePaneTarget { paneId: string; endpointId: string; sessionId?: string }
+export function createFileEndpointDirectory(target: FilePaneTarget, directory: string, name: string, signal: AbortSignal): Promise<{ path: string }> {
+  const query = new URLSearchParams({ paneId: target.paneId, endpointId: target.endpointId })
+  if (target.sessionId !== undefined) query.set('sessionId', target.sessionId)
+  return api(`/file-transfer/directory?${query}`, { method: 'POST', body: JSON.stringify({ directory, name }), signal })
+}
 export function activityFileQuery(sessionId: string, endpointId: string, paneId: string, path: string): string {
   return new URLSearchParams({ sessionId, endpointId, paneId, path }).toString()
 }

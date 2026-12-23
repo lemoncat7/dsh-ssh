@@ -10,6 +10,26 @@ import { normalizeFtpProfileDraft } from '../lib/domain.js'
 import { connectSocket } from '../lib/proxy.js'
 import { scanRemoteTree } from '../lib/remote-tree-scan.js'
 import { formatFileTime } from '../lib/file-entry-time.js'
+import { createRemoteDirectory } from '../lib/remote-entry-operations.js'
+
+test('FTP creates one child using MKD at the resolved path, preserving cwd and reporting conflicts and denial', async t => {
+  const server = await createFtpServer()
+  t.after(server.close)
+  const session = await connectFtpProfile({
+    id: 'f', name: 'FTP', protocol: 'ftp', host: '127.0.0.1', port: server.port, username: 'test',
+    proxy: { type: 'none' }, initialPath: '/', connectTimeoutMs: 3000,
+  }, 'fixture', new NetworkDialer({}, {}))
+  t.after(() => session.close())
+  const create = name => createRemoteDirectory(session, { directory: '/shortcut', name }, t.signal, () => {})
+  assert.deepEqual(await create('项目 1'), { path: '/docs/项目 1' })
+  assert.equal(server.commands.at(-1), 'MKD /docs/项目 1')
+  assert.ok((await session.list('/docs')).entries.some(e => e.name === '项目 1' && e.kind === 'directory'))
+  assert.equal(server.commands.filter(c => c.startsWith('CWD ')).at(-1), 'CWD /')
+  for (const name of ['项目 1', 'readme.md']) await assert.rejects(create(name), { status: 409, code: 'DIRECTORY_EXISTS' })
+  await assert.rejects(create('locked'), { status: 403, code: 'DIRECTORY_PERMISSION_DENIED' })
+  assert.deepEqual(server.commands.filter(c => c.startsWith('MKD ')), ['MKD /docs/项目 1', 'MKD /docs/locked'])
+  assert.equal(session.isClosed(), false)
+})
 
 for (const protocol of ['ftp', 'ftps-implicit', 'ftps-explicit']) {
   test(`${protocol} bounds a silent greeting or TLS handshake and releases the control connection`, { timeout: 6000 }, async t => {

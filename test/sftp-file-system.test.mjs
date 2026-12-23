@@ -1,6 +1,46 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { once } from 'node:events'
+import { generateKeyPairSync } from 'node:crypto'
+import ssh2 from 'ssh2'
 import { openSftpFileSystemSession } from '../lib/sftp.js'
+import { createRemoteDirectory } from '../lib/remote-entry-operations.js'
+
+test('SFTP MKDIR creates a single child of the resolved home and reports write denial', { timeout: 10000 }, async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
+  const writes = []
+  const server = new ssh2.Server({ hostKeys: [privateKey] }, peer => {
+    peer.setNoDelay(true)
+    peer.on('authentication', auth => auth.accept())
+    peer.on('ready', () => peer.on('session', accept => accept().on('sftp', open => {
+      const sftp = open()
+      let listed = false
+      sftp.on('REALPATH', (id, p) => sftp.name(id, [{ filename: p === '.' ? '/fixture' : p, longname: '', attrs: {} }]))
+      sftp.on('OPENDIR', (id, path) => { listed = false; sftp.handle(id, Buffer.from(path)) })
+      sftp.on('READDIR', id => {
+        if (listed || !writes.length) return sftp.status(id, 1)
+        listed = true
+        sftp.name(id, [{ filename: '新目录', longname: '', attrs: { mode: 0o040755, size: 0, mtime: 1, atime: 1 } }])
+      })
+      sftp.on('CLOSE', id => sftp.status(id, 0))
+      sftp.on('MKDIR', (id, path) => { writes.push(path); sftp.status(id, path.endsWith('/locked') ? 3 : 0) })
+    })))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const client = new ssh2.Client()
+  t.after(() => { client.end(); server.close() })
+  client.connect({ host: '127.0.0.1', port: server.address().port, username: 'fixture', readyTimeout: 3000 })
+  await once(client, 'ready')
+  const connector = { async connect() { return { client, close: () => client.end() } } }
+  const session = await openSftpFileSystemSession(connector, 'fixture', { id: 'sftp:fixture', kind: 'sftp' })
+  t.after(() => session.close())
+  const create = name => createRemoteDirectory(session, { directory: '~', name }, t.signal, () => {})
+  assert.deepEqual(await create('新目录'), { path: '/fixture/新目录' })
+  await assert.rejects(create('新目录'), { status: 409 })
+  await assert.rejects(create('locked'), { status: 403, code: 'DIRECTORY_PERMISSION_DENIED' })
+  assert.deepEqual(writes, ['/fixture/新目录', '/fixture/locked'])
+})
 
 test('normalizes a missing SFTP leaf path as a standard not-found result', async t => {
   let channelClosed = false

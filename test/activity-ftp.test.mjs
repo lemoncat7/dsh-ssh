@@ -11,7 +11,7 @@ import { newSessionAccess } from '../lib/session-defaults.js'
 import { EndpointSessionManager } from '../lib/endpoint-session-manager.js'
 import { registerSshApi } from '../lib/api.js'
 
-async function fixture(t, { onConnect } = {}) {
+async function fixture(t, { onConnect, onCreate } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'ssh-activity-ftp-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = await SshStore.open(join(root, 'state.json'), { allowPublicBind: false, defaultCommandTimeoutMs: 1000, maxOutputChars: 1000 })
@@ -25,6 +25,7 @@ async function fixture(t, { onConnect } = {}) {
   const endpoint = { id: 'ftp:f', kind: 'ftp', protocol: 'ftp', name: 'FTP f', initialPath: '/files', address: 'test@f.test:21' }
   const files = { async connect(_id, signal) { connects++; if (onConnect) await onConnect(signal); return {
     endpoint, close() {},
+    async createDirectory(path, signal) { await onCreate?.(path, signal) },
     async list(_path, signal) { if (listGate) await listGate(signal); return { path: '/files', parent: '/', entries: [] } },
     async stat(path) { return { path, name: path.split('/').at(-1), kind: ['/dir','/files'].includes(path) ? 'directory' : 'file', size: path === '/large.md' ? 2_000_000 : (saved.get(path) ?? data).length, modifiedAt: 1 } },
     async download(path, target, signal) { reads++; await pipeline(Readable.from([saved.get(path) ?? data]), target, { signal }) },
@@ -41,6 +42,57 @@ async function fixture(t, { onConnect } = {}) {
   const get = (action, path = '/doc.md', extra = {}) => fetch(base + '/file-transfer/' + action + '?' + new URLSearchParams({ sessionId: 's', endpointId: 'ftp:f', paneId: 'ftp-pane', path, ...extra }))
   return { store, base, get, reads: () => reads, connects: () => connects, saved, setListGate: fn => { listGate = fn } }
 }
+function createFolder(f, name, options = {}) {
+  const query = new URLSearchParams({ endpointId: 'ftp:f', paneId: 'folder-pane' })
+  if (!options.workspace) query.set('sessionId', options.sessionId ?? 's')
+  return fetch(f.base + '/file-transfer/directory?' + query, {
+    method: 'POST', headers: options.headers ?? { 'X-DSH-SSH-Request': '1' },
+    body: JSON.stringify({ directory: options.directory ?? '/files', name }),
+  })
+}
+
+test('creating a folder requires mutation headers, a single safe name and permission for the requested session', async t => {
+  const writes = []
+  const f = await fixture(t, { onCreate: path => writes.push(path) })
+  assert.equal((await createFolder(f, 'denied')).status, 403)
+  await f.store.update(s => { s.injections[0].filePermission = 'transfer' })
+  assert.equal((await createFolder(f, 'denied', { sessionId: 'missing' })).status, 403)
+  assert.equal((await createFolder(f, 'denied', { headers: {} })).status, 403)
+  for (const name of ['', ' ', '.', '..', 'a/b', 'a\\b', 'name\r\nmore', '\0', 'trailing ', 'x'.repeat(256)]) {
+    assert.equal((await createFolder(f, name)).status, 400)
+  }
+  assert.equal((await createFolder(f, 'foo', { directory: '/files\r\n' })).status, 400)
+  assert.equal(f.connects(), 0)
+  const response = await createFolder(f, '资料 2026')
+  assert.equal(response.status, 201)
+  assert.deepEqual(await response.json(), { path: '/files/资料 2026' })
+  assert.equal((await createFolder(f, 'workbench', { workspace: true })).status, 201)
+  assert.deepEqual(writes, ['/files/资料 2026', '/files/workbench'])
+})
+
+test('rechecks FTP grants and connection configuration between listing and MKD', async t => {
+  const writes = []
+  const f = await fixture(t, { onCreate: path => writes.push(path) })
+  await f.store.update(s => { s.injections[0].filePermission = 'transfer' })
+  f.setListGate(() => f.store.update(s => { s.ftpProfiles[0].host = 'changed.test' }))
+  assert.equal((await createFolder(f, 'changed')).status, 409)
+  f.setListGate(() => f.store.update(s => { s.injections[0].filePermission = 'browse' }))
+  assert.equal((await createFolder(f, 'revoked')).status, 403)
+  assert.deepEqual(writes, [])
+})
+
+test('never replays a directory mutation after a lost FTP response on a reused session', async t => {
+  let attempts = 0
+  const f = await fixture(t, { onCreate: () => { attempts++; throw Object.assign(new Error('lost response'), { code: 'ECONNRESET' }) } })
+  await f.store.update(s => { s.injections[0].filePermission = 'transfer' })
+  assert.equal((await f.get('directory', '/files')).status, 200)
+  assert.equal((await createFolder(f, 'once')).status, 500)
+  assert.equal(attempts, 1)
+  assert.equal(f.connects(), 1)
+  assert.equal((await f.get('directory', '/files')).status, 200)
+  assert.equal(f.connects(), 2)
+})
+
 test('FTP-only activity includes only the current session granted file connections', async t => {
   const f = await fixture(t)
   await f.store.update(state => {

@@ -8,11 +8,17 @@ import { RemoteFileSystems } from './remote-file-systems.js'
 import { SshStore } from './store.js'
 import { SessionFileDownloads } from './session-file-download.js'
 import { SessionFileUploads } from './session-file-upload.js'
-import { canTransferFiles, requiresFileApproval } from './file-access-policy.js'
+import { canTransferFiles, requiresFileApproval, TRANSFER_TOOL_NAMES } from './file-access-policy.js'
+import { createRemoteDirectory, parseDirectoryCreateRequest } from './remote-entry-operations.js'
 import { sshOperation, type RegisterOperation } from './tool-entry.js'
 
-const FILE_TOOL_NAMES = new Set(['file_endpoint_list', 'file_directory_list', 'file_transfer_start', 'file_transfer_status', 'file_transfer_cancel', 'file_download_to_local', 'file_upload_from_local'])
-const TRANSFER_TOOL_NAMES = new Set(['file_transfer_start', 'file_transfer_cancel', 'file_download_to_local', 'file_upload_from_local'])
+const FILE_TOOL_NAMES = new Set(['file_endpoint_list', 'file_directory_list', 'file_transfer_status', ...TRANSFER_TOOL_NAMES])
+const approvalReasons = new Map([
+  ['file_directory_create', 'Create one folder in an authorized remote directory.'],
+  ['file_transfer_start', 'The conversation requested a remote file transfer between authorized endpoints.'],
+  ['file_download_to_local', 'Download an authorized remote file into the current DSH session directory.'],
+  ['file_upload_from_local', 'Upload a file from the current DSH session directory to an authorized remote endpoint.'],
+])
 const output = { schema: { type: 'string' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }] }
 
 const DOWNLOAD_USAGE = 'Before calling file_download_to_local, determine that the task actually requires a saved local copy of this file. This tool saves remote bytes to disk; it is not a remote content-reading tool. Merely viewing, searching, or checking remote file contents is not a reason to download. If authorized remote access can satisfy that need without a local copy, do not download. Available transfer permission alone does not establish a need to download. Assess necessity before invoking the tool; this does not add a user-confirmation step or change existing approval policy.'
@@ -20,17 +26,18 @@ const DOWNLOAD_USAGE = 'Before calling file_download_to_local, determine that th
 export function registerFileTransferTools(ctx: Context, store: SshStore, files: RemoteFileSystems, transfers: FileTransferManager, register?: RegisterOperation): () => void {
   const downloads = new SessionFileDownloads(files, () => store.settings().sftpDownloadConcurrency)
   const uploads = new SessionFileUploads(files, () => store.settings().sftpUploadConcurrency)
-  const definitions = [endpointListTool(store, files), directoryListTool(store, files), transferStartTool(store, transfers), transferStatusTool(store, transfers), transferCancelTool(store, transfers), downloadTool(store, downloads), uploadTool(store, uploads)]
+  const definitions = [endpointListTool(store, files), directoryListTool(store, files), directoryCreateTool(store, files), transferStartTool(store, transfers), transferStatusTool(store, transfers), transferCancelTool(store, transfers), downloadTool(store, downloads), uploadTool(store, uploads)]
   const disposers = definitions.map(definition => register ? register(definition) : ctx.tools.register(definition,{when:({agent})=>{const injection=store.injection(agent.session.id);const view={tools:[definition],sections:[],contexts:[],variables:{}};applyVisibility(view,injection);return view.tools.length>0}}))
   const disposeApproval = ctx.on('tools/pre-execute', async (exec, next) => {
     const operation = sshOperation(exec)
-    if (operation.name !== 'file_transfer_start' && operation.name !== 'file_download_to_local' && operation.name !== 'file_upload_from_local') return next()
+    const reason = approvalReasons.get(operation.name)
+    if (!reason) return next()
     const injection = exec.agent === undefined ? undefined : store.injection(exec.agent.session.id)
     if (!injection) return next()
     const args = operation.arguments as Record<string, unknown> | undefined
-    const ids = [args?.endpointId, args?.sourceEndpointId, args?.destinationEndpointId].filter((id): id is string => typeof id === 'string')
+    const ids = [args?.endpointId, args?.sourceEndpointId, args?.destinationEndpointId].filter((id): id is string => typeof id === 'string').map(id => id.trim())
     if (ids.length ? !ids.some(id => requiresFileApproval(injection, id)) : injection.requireFileApproval !== true) return next()
-    return { kind: 'ask', reason: operation.name === 'file_download_to_local' ? 'Download an authorized remote file into the current DSH session directory.' : operation.name === 'file_upload_from_local' ? 'Upload a file from the current DSH session directory to an authorized remote endpoint.' : 'The conversation requested a remote file transfer between authorized endpoints.' }
+    return { kind: 'ask', reason }
   })
   const disposeVisibility = register ? () => {} : installVisibility(ctx, store)
   return () => { uploads.close(); downloads.close(); disposeVisibility(); disposeApproval(); for (const dispose of disposers.reverse()) dispose() }
@@ -97,6 +104,25 @@ function directoryListTool(store: SshStore, files: RemoteFileSystems): ToolDefin
     const session = await files.connect(endpointId, exec.signal)
     try { return json(await session.list(rawText(args.path, 'path', 4096), exec.signal)) } finally { session.close() }
   }, true)
+}
+
+function directoryCreateTool(store: SshStore, files: RemoteFileSystems): ToolDefinition {
+  return tool('file_directory_create', 'Create one folder inside an existing FTP, FTPS or SFTP directory. Requires transfer permission and follows the endpoint approval policy. Fails if a file or folder already exists. Returns the created path.', {
+    endpointId: { type: 'string', required: true, description: 'Exact authorized endpoint id from file_endpoint_list.' },
+    directory: { type: 'string', required: true, description: 'Existing parent directory on this endpoint.' },
+    name: { type: 'string', required: true, description: 'One folder name without path separators or leading or trailing whitespace.' },
+  }, async (raw, exec) => {
+    const args = object(raw)
+    const endpointId = text(args.endpointId, 'endpointId', 110)
+    const authorize = (): void => { requireEndpoint(store, exec, endpointId, true) }
+    authorize()
+    const request = parseDirectoryCreateRequest(args)
+    const session = await files.connect(endpointId, exec.signal)
+    try {
+      const created = await createRemoteDirectory(session, request, exec.signal, authorize)
+      return json({ endpointId, ...created })
+    } finally { session.close() }
+  })
 }
 
 function transferStartTool(store: SshStore, transfers: FileTransferManager): ToolDefinition {
@@ -185,7 +211,7 @@ function applyVisibility(assembly: PromptPresentation & { tools?: PromptAssembly
   assembly.contexts.push({
     name: 'dsh-ssh:file-access',
     text: `Remote file access is limited to authorized endpoints. Mounted SSH hosts automatically authorize their SFTP endpoints for browsing and transfer, with the host command-approval policy. FTP/FTPS permission: ${injection.filePermission}. Use file_endpoint_list for each endpoint's effective permission; do not apply SFTP permissions to FTP endpoints.
-Use file_endpoint_list to discover authorized file endpoints, file_directory_list to list directories, and file_transfer_* to copy files between endpoints. Listing or reading remote contents is not file delivery and does not require downloading. Never guess endpoint ids or paths.
+Use file_endpoint_list to discover authorized file endpoints, file_directory_list to list directories, file_directory_create to create one folder with transfer permission, and file_transfer_* to copy files between endpoints. Listing or reading remote contents is not file delivery and does not require downloading. Never guess endpoint ids or paths.
 ${DOWNLOAD_USAGE}
 When a saved local copy is actually needed, file_download_to_local saves it in the current DSH session directory by default; report its returned localPath. Do not invent a sandbox URL or claim it was saved to the browser's Downloads folder.
 Transfer permission includes file_upload_from_local and file_download_to_local within the current session directory. Endpoint restrictions and transfer approval still apply. Browser computer uploads must be selected by the user in 文件传输.

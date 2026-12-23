@@ -19,6 +19,7 @@ import {
   type RemoteFilesDragPayload,
 } from './file-transfer-intent.js'
 import { executeRemoteFileDrop } from './remote-file-drop.js'
+import { useNewFolder } from './new-folder.js'
 import { FileEntryDeleteDialog } from './file-entry-delete-dialog.js'
 import { sortFileEntries, type FileEntrySortDirection, type FileEntrySortKey } from './file-entry-sort.js'
 import { formatFileTime } from './file-entry-time.js'
@@ -119,6 +120,10 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
     setTabs(next); if (activeTabId === id) setActiveTabId(next[Math.max(0, index - 1)]!.id)
   }
   const setPaneCount = (count: number): void => updateActive(tab => ({ ...tab, panes: Array.from({ length: count }, (_, index) => tab.panes[index] ?? createPane(`${tab.id}-pane-${index}`)) }))
+  const refreshDirectory = (endpointId: string, directory: string): void => {
+    const key = directoryKey(endpointId, directory)
+    setDirectoryRevisions(current => ({ ...current, [key]: (current[key] ?? 0) + 1 }))
+  }
   const dropFiles = async (source: TransferDragSource, destination: PaneState, destinationDirectory: string): Promise<void> => {
     try {
       setError(undefined)
@@ -191,7 +196,7 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
         <div className="dsh-ssh-pane-layout" aria-label={t("file-transfer-workspace.panes")}>{[1, 2, 3, 4].map(count => <button key={count} type="button" data-ssh-interactive="choice" aria-pressed={active?.panes.length === count} className={active?.panes.length === count ? 'is-active' : ''} onClick={() => setPaneCount(count)}>{count}  {t("file-transfer-workspace.panes2")}</button>)}</div>
       </div>
       {endpoints.length === 0 ? <div className="dsh-ssh-transfer-empty"><IconDataOutline16 size={24} /><strong>{t("file-transfer-workspace.noFileConnectionsAvailableYet")}</strong><p>{t("file-transfer-workspace.createAnFtpFtpsConnectionOrAddAnSsh")}</p><button type="button" className="dsh-ssh-primary-button" onClick={() => setConnectionsOpen(true)}>{t("file-transfer-workspace.newFtpConnection")}</button></div>
-        : active && <div className={`dsh-ssh-transfer-panes has-${active.panes.length}`}>{active.panes.map(pane => <FileTransferPane key={pane.id} pane={pane} endpoints={endpoints} downloadConcurrency={downloadConcurrency} dragSource={dragSource} refreshRevision={directoryRevisions[directoryKey(pane.endpointId, pane.path)] ?? 0} onManageConnections={() => setConnectionsOpen(true)} onSessionAccess={() => setAccessOpen(true)} accessCount={access.value?.fileEndpointIds.filter(id => id.startsWith('ftp:')).length ?? 0} onDragSourceChange={setDragSource} onChange={patch => updateActive(tab => ({ ...tab, panes: tab.panes.map(item => item.id === pane.id ? { ...item, ...patch } : item) }))} onExternalDrop={(source, destinationDirectory) => { void dropFiles(source, pane, destinationDirectory) }} />)}</div>}
+        : active && <div className={`dsh-ssh-transfer-panes has-${active.panes.length}`}>{active.panes.map(pane => <FileTransferPane key={pane.id} pane={pane} onDirectoryChanged={refreshDirectory} endpoints={endpoints} downloadConcurrency={downloadConcurrency} dragSource={dragSource} refreshRevision={directoryRevisions[directoryKey(pane.endpointId, pane.path)] ?? 0} onManageConnections={() => setConnectionsOpen(true)} onSessionAccess={() => setAccessOpen(true)} accessCount={access.value?.fileEndpointIds.filter(id => id.startsWith('ftp:')).length ?? 0} onDragSourceChange={setDragSource} onChange={patch => updateActive(tab => ({ ...tab, panes: tab.panes.map(item => item.id === pane.id ? { ...item, ...patch } : item) }))} onExternalDrop={(source, destinationDirectory) => { void dropFiles(source, pane, destinationDirectory) }} />)}</div>}
       <div className="dsh-ssh-transfer-queues">
       <TransferQueue jobs={jobs} endpoints={endpoints} cancellingJobs={cancellingJobs} onCancel={cancelJob} onDismiss={dismissJob} onConflict={openConflict} />
       </div>
@@ -206,7 +211,7 @@ export function FileTransferWorkspace({ ftpProfiles, vaultEntries, proxyEntries,
   </div>
 }
 
-function FileTransferPane({ pane, endpoints, downloadConcurrency, dragSource, refreshRevision, onChange, onExternalDrop, onDragSourceChange, onManageConnections, onSessionAccess, accessCount }: { pane: PaneState; endpoints: FileEndpointView[]; downloadConcurrency: number; dragSource?: TransferDragSource | undefined; refreshRevision: number; onChange(patch: Partial<PaneState>): void; onExternalDrop(source: TransferDragSource, destinationDirectory: string): void; onDragSourceChange(source?: TransferDragSource): void; onManageConnections(): void; onSessionAccess(): void; accessCount: number }): JSX.Element {
+function FileTransferPane({ pane, onDirectoryChanged, endpoints, downloadConcurrency, dragSource, refreshRevision, onChange, onExternalDrop, onDragSourceChange, onManageConnections, onSessionAccess, accessCount }: { pane: PaneState; onDirectoryChanged(endpointId: string, directory: string): void; endpoints: FileEndpointView[]; downloadConcurrency: number; dragSource?: TransferDragSource | undefined; refreshRevision: number; onChange(patch: Partial<PaneState>): void; onExternalDrop(source: TransferDragSource, destinationDirectory: string): void; onDragSourceChange(source?: TransferDragSource): void; onManageConnections(): void; onSessionAccess(): void; accessCount: number }): JSX.Element {
   const sshLocale = useSshLocale()
   const [openedFile, setOpenedFile] = useState<SftpEntryView>()
   const uploadInput = useRef<HTMLInputElement>(null)
@@ -226,6 +231,9 @@ function FileTransferPane({ pane, endpoints, downloadConcurrency, dragSource, re
   const bodyRef = useRef<HTMLDivElement>(null)
   const loadGenerationRef = useRef(0)
   const endpoint = endpoints.find(item => item.id === pane.endpointId)
+  const newFolder = useNewFolder(endpoint && { paneId: pane.id, endpointId: endpoint.id, endpointName: endpoint.name }, view?.path, loading || uploading || !!error || draftPath !== view?.path, () => {
+    if (endpoint && view) onDirectoryChanged(endpoint.id, view.path)
+  })
   const entries = useMemo(() => sortFileEntries(view?.entries ?? [], sort.key, sort.direction), [view?.entries, sort, sshLocale])
   const virtualized = entries.length > 200
   const virtualStart = virtualized ? Math.max(0, Math.floor(scrollTop / FILE_ROW_HEIGHT) - 8) : 0
@@ -304,8 +312,8 @@ function FileTransferPane({ pane, endpoints, downloadConcurrency, dragSource, re
   </section>
   return <section className={`dsh-ssh-file-pane${dragOver ? ' is-drop-target' : ''}`} onDragOver={event => { if (event.dataTransfer.types.includes(REMOTE_FILES_DRAG_TYPE) && canDropIntoPane(dragSource, pane)) { event.preventDefault(); event.dataTransfer.dropEffect = dragSource?.endpointId === pane.endpointId ? 'move' : 'copy'; setDirectoryDropTarget(undefined); setDragOver(true) } else if (dragOver) setDragOver(false) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setDragOver(false); setDirectoryDropTarget(undefined) } }} onDrop={drop}>
     <header><button type="button" className="dsh-ssh-pane-back" aria-label={t("file-transfer-workspace.backToConnectionList")} onClick={showConnections}><IconChevronLeftOutline14 size={14} /></button><span className="dsh-ssh-pane-endpoint"><strong>{endpoint.name}</strong><small title={endpoint.address}>{endpoint.address}</small></span><span className={`dsh-ssh-protocol-badge is-${endpoint.protocol}`}>{protocolShort(endpoint.protocol)}</span></header>
-    <form className="dsh-ssh-file-pathbar" onSubmit={submitPath}><button type="button" aria-label={t("file-transfer-workspace.parentDirectory")} disabled={view?.parent === null || loading} onClick={() => { if (view?.parent) void load(view.parent) }}><UpGlyph /></button><button type="button" aria-label={t("file-transfer-workspace.refreshDirectory")} disabled={loading} onClick={() => { void load() }}><RefreshGlyph /></button><input aria-label={t("file-transfer-workspace.remotePath")} value={draftPath} onChange={event => setDraftPath(event.target.value)} /><button type="submit" disabled={loading}>{t("file-transfer-workspace.goTo")}</button><button type="button" disabled={loading || uploading || !view} aria-label={t("local-transfer.uploadAction")} title={t("local-transfer.uploadAction")} onClick={() => uploadInput.current?.click()}>{uploading ? t("local-transfer.uploading") : t("browser-transfer.upload")}</button><input ref={uploadInput} type="file" multiple hidden onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void uploadFiles(files) }} /></form>
-    <div className="dsh-ssh-file-table" role="grid" aria-busy={loading}>
+    <form className="dsh-ssh-file-pathbar" onSubmit={submitPath}><button type="button" aria-label={t("file-transfer-workspace.parentDirectory")} disabled={view?.parent === null || loading} onClick={() => { if (view?.parent) void load(view.parent) }}><UpGlyph /></button><button type="button" aria-label={t("file-transfer-workspace.refreshDirectory")} disabled={loading} onClick={() => { void load() }}><RefreshGlyph /></button><input aria-label={t("file-transfer-workspace.remotePath")} value={draftPath} onChange={event => setDraftPath(event.target.value)} /><button type="submit" disabled={loading}>{t("file-transfer-workspace.goTo")}</button>{newFolder.button}<button type="button" disabled={loading || uploading || !view} aria-label={t("local-transfer.uploadAction")} title={t("local-transfer.uploadAction")} onClick={() => uploadInput.current?.click()}>{uploading ? t("local-transfer.uploading") : t("browser-transfer.upload")}</button><input ref={uploadInput} type="file" multiple hidden onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void uploadFiles(files) }} /></form>
+    <div className="dsh-ssh-file-table" onContextMenu={newFolder.onContextMenu} role="grid" aria-busy={loading}>
       <div className="dsh-ssh-file-table-head" role="row">
         <SortColumn label={t("client.name")} sortKey="name" current={sort} onSort={changeSort} />
         <SortColumn label={t("file-transfer-workspace.size")} sortKey="size" current={sort} onSort={changeSort} />
@@ -317,6 +325,7 @@ function FileTransferPane({ pane, endpoints, downloadConcurrency, dragSource, re
     <footer><span>{selected.length > 0 ? t("file-transfer-workspace.selectedItems", [selected.length]) : t("file-transfer-workspace.items", [view?.entries.length ?? 0])}</span></footer>
     {dragOver && <div className="dsh-ssh-file-drop-overlay"><strong>{dragSource?.endpointId === pane.endpointId ? t("file-transfer-workspace.moveToThisDirectory") : t("file-transfer-workspace.copyToThisDirectory")}</strong><span>{view?.path ?? pane.path}</span></div>}
     {openedFile !== undefined && <Dialog variant="confirmation" className="dsh-ssh-file-download-dialog" title={openedFile.name} subtitle={openedFile.path} onClose={() => setOpenedFile(undefined)}><div className="dsh-ssh-dialog-actions"><a onClick={trackDownloadClick} className="dsh-ssh-secondary-button" href={fileEndpointDownloadUrl(endpoint.id, openedFile.path, downloadConcurrency)} download><DownloadGlyph /><span>{t("file-transfer-workspace.download")}</span></a></div></Dialog>}
+    {newFolder.overlay}
     {deleteTarget !== undefined && <FileEntryDeleteDialog locationName={endpoint.name} locationKind="remote" entries={deleteTarget} onClose={() => setDeleteTarget(undefined)} onDelete={removeSelected} />}
   </section>
 }

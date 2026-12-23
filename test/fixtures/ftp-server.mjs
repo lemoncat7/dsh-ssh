@@ -3,6 +3,7 @@ import net from 'node:net'
 export async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false, interceptControl, port = 0 } = {}) {
   const sockets = new Set()
   const commands = []
+  const folders = new Set()
   const passiveServers = new Set()
   let helloLocation = 'root'
   let silent = false, connections = 0
@@ -36,6 +37,13 @@ export async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd 
           if (target === '/' || target === '/docs' || target === '/shortcut') { cwd = target === '/shortcut' ? '/docs' : target; socket.write('250 Directory changed\r\n') }
           else socket.write('550 Not a directory\r\n')
         }
+        else if (verb === 'MKD') {
+          const target = command.slice(4)
+          if (target === '/docs/locked') socket.write('550 Permission denied\r\n')
+          else if (folders.has(target)) socket.write('550 File exists\r\n')
+          else if (!target.startsWith('/docs/')) socket.write('550 Invalid parent\r\n')
+          else { folders.add(target); socket.write('257 "' + target + '" created\r\n') }
+        }
         else if (verb === 'EPSV') {
           passive = net.createServer(data => { passiveSocket = data })
           passiveServers.add(passive)
@@ -49,7 +57,8 @@ export async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd 
           const requested = command.slice(4).trim().split(/\s+/).filter(token => !token.startsWith('-')).at(-1) || cwd
           const root = `${helloLocation === 'root' ? '-rw-r--r-- 1 test test 5 Jan 01 2026 hello.txt\r\n' : ''}drwxr-xr-x 1 test test 0 Jan 01 2026 docs\r\nlrwxrwxrwx 1 test test 4 Jan 01 2026 shortcut -> docs\r\n`
           const docs = `${helloLocation === 'docs' ? '-rw-r--r-- 1 test test 5 Jan 01 2026 hello.txt\r\n' : ''}-rw-r--r-- 1 test test 7 Jan 01 2026 readme.md\r\n`
-          passiveSocket?.end(verb === 'MLSD' ? mlsdListing : requested === '/docs' ? docs : rootListing ?? root)
+          const created = [...folders].map(p => 'drwxr-xr-x 1 test test 0 Jan 01 2026 ' + p.slice(6) + '\r\n').join('')
+          passiveSocket?.end(verb === 'MLSD' ? mlsdListing : requested === '/docs' ? docs + created : rootListing ?? root)
           setTimeout(() => { socket.write('226 Transfer complete\r\n'); passive?.close(); passiveServers.delete(passive); passiveSocket = undefined }, earlyData ? 60 : 20)
         } else if (verb === 'RNFR') {
           socket.write(command.slice(5).trim() === '/hello.txt' && helloLocation === 'root' ? '350 Ready for destination\r\n' : '550 Not found\r\n')

@@ -1,5 +1,7 @@
 import type { SessionInjection } from './domain.js'
 
+export const TRANSFER_TOOL_NAMES: ReadonlySet<string> = new Set(['file_directory_create', 'file_transfer_start', 'file_transfer_cancel', 'file_download_to_local', 'file_upload_from_local'])
+
 /** SFTP access follows mounted hosts; standalone grants only apply to FTP/FTPS. */
 export function fileEndpointIds(access: Pick<SessionInjection, 'profileIds' | 'fileEndpointIds'>): string[] {
   return [...new Set([

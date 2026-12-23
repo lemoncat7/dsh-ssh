@@ -1,6 +1,6 @@
 import { defineTool, type ToolDefinition, type ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { SshStore } from './store.js'
-import { canTransferFiles } from './file-access-policy.js'
+import { canTransferFiles, TRANSFER_TOOL_NAMES } from './file-access-policy.js'
 import {PROFILE_CREATION_TOOLS} from './profile-tools.js'
 
 export type RegisterOperation = (definition: ToolDefinition) => () => void
@@ -19,7 +19,7 @@ function allowed(name: string, access: ReturnType<SshStore['injection']>, delega
   if (name === 'ssh_request_temporary_access' || name === 'ssh_temporary_exec' || PROFILE_CREATION_TOOLS.has(name)) return true
   if (name.startsWith('file_')) {
     if (!access?.fileEndpointIds?.length) return false
-    return !['file_transfer_start', 'file_transfer_cancel', 'file_download_to_local', 'file_upload_from_local'].includes(name)
+    return !TRANSFER_TOOL_NAMES.has(name)
       || access.fileEndpointIds.some(id => canTransferFiles(access, id))
   }
   if (!access?.profileIds.length) return false
@@ -31,7 +31,7 @@ function allowed(name: string, access: ReturnType<SshStore['injection']>, delega
 export function sshEntry(store: SshStore, operations: ReadonlyMap<string, ToolDefinition>): ToolDefinition {
   return defineTool({
     name: SSH_ENTRY,
-    description: 'SSH and FTP/SFTP single entry: list available operations, describe one operation to get its exact parameters, then call it. 新增主机、添加 SSH、创建 FTP/FTPS 连接也在此入口。Covers connection creation, saved-host discovery, authorized commands/terminals, temporary SSH access, port forwarding and file transfers. Creating a connection saves it without granting session access. Never guess IDs or replace file transfer with shell servers/base64. Only download when a saved local copy is actually needed. When access is missing or native approvals block execution, use ssh_request_temporary_access. It adapts native Web/channel choices and falls back to message options: 1 mount, 2 temporary task access, 0 cancel. Do not ask separately or request the same consent twice. Mounting preserves inherited mounts and switches to independent configuration. Existing scope is reused. After mounting, follow the returned permission/tool: terminal mode uses ssh_terminal_open/send/read; exec mode uses ssh_exec. For interactive password prompts, describe ssh_terminal_send for the sensitive and useTerminalCredential options. All session permissions still apply.',
+    description: 'SSH and FTP/SFTP single entry: list available operations, describe one operation to get its exact parameters, then call it. 新增主机、添加 SSH、创建 FTP/FTPS 连接也在此入口。Covers connection creation, saved-host discovery, authorized commands/terminals, temporary SSH access, port forwarding and file transfers. Use file_directory_create for new remote folders. Creating a connection saves it without granting session access. Never guess IDs or replace file transfer with shell servers/base64. Only download when a saved local copy is actually needed. When access is missing or native approvals block execution, use ssh_request_temporary_access. It adapts native Web/channel choices and falls back to message options: 1 mount, 2 temporary task access, 0 cancel. Do not ask separately or request the same consent twice. Mounting preserves inherited mounts and switches to independent configuration. Existing scope is reused. After mounting, follow the returned permission/tool: terminal mode uses ssh_terminal_open/send/read; exec mode uses ssh_exec. For interactive password prompts, describe ssh_terminal_send for the sensitive and useTerminalCredential options. All session permissions still apply.',
     parameters: {
       action: { type: 'string', enum: ['list', 'describe', 'call'], required: true },
       tool: { type: 'string', description: 'Exact operation name from list; required for describe/call.' },

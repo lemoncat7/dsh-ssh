@@ -1,5 +1,6 @@
 import type { RemoteFileSystemSession } from './remote-files.js'
 import { normalizeRemotePath, remoteJoin, remoteName } from './remote-files.js'
+import { isRemoteDirectoryName } from './remote-directory-name.js'
 
 export interface RemoteEntrySelection {
   directory: string
@@ -8,6 +9,43 @@ export interface RemoteEntrySelection {
 
 export interface RemoteEntryMove extends RemoteEntrySelection {
   destinationDirectory: string
+}
+
+export function parseDirectoryCreateRequest(input: Record<string, unknown>): { directory: string; name: string } {
+  const { directory, name } = input
+  if (typeof directory !== 'string' || !directory || directory.trim() !== directory || directory.length > 4096 || /[\0\r\n]/.test(directory)) {
+    throw operationError(400, 'Invalid parent directory')
+  }
+  if (!isRemoteDirectoryName(name)) throw operationError(400, 'name must be a single folder name without leading or trailing whitespace')
+  return { directory, name }
+}
+
+export async function createRemoteDirectory(session: RemoteFileSystemSession, request: { directory: string; name: string }, signal: AbortSignal, authorize: () => void): Promise<{ path: string }> {
+  signal.throwIfAborted()
+  authorize()
+  const parent = await session.list(request.directory, signal)
+  signal.throwIfAborted()
+  authorize()
+  const conflict = () => Object.assign(operationError(409, 'A file or folder with this name already exists'), { code: 'DIRECTORY_EXISTS' })
+  if (parent.entries.some(entry => entry.name === request.name)) throw conflict()
+  const path = remoteJoin(parent.path, request.name)
+  if (path.length > 4096 || /[\0\r\n]/.test(path)) throw operationError(400, 'Invalid remote directory path')
+  try {
+    await session.createDirectory(path, signal)
+  } catch (error) {
+    signal.throwIfAborted()
+    const code = (error as { code?: unknown } | null)?.code
+    const message = error instanceof Error ? error.message : ''
+    if (code === 'EEXIST' || /already exists?|file exists|已存在/i.test(message)) throw conflict()
+    if (code === 3 || code === 'EACCES' || code === 'EPERM' || /permission denied|access (?:is )?denied|not permitted|not allowed|insufficient.*(?:permission|privilege)|read.only|拒绝访问|没有权限/i.test(message)) {
+      throw Object.assign(operationError(403, 'Permission denied creating a folder in this directory'), { code: 'DIRECTORY_PERMISSION_DENIED' })
+    }
+    if (code === 550 || code === 553 || code === 4) {
+      throw Object.assign(operationError(422, 'The server refused to create the folder. Check the name and write permissions.'), { code: 'DIRECTORY_REJECTED' })
+    }
+    throw error
+  }
+  return { path }
 }
 
 export async function deleteRemoteEntries(session: RemoteFileSystemSession, selection: RemoteEntrySelection): Promise<void> {

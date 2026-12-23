@@ -126,6 +126,12 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
     finally { if (options?.onProgress) this.client.trackProgress() }
   }
 
+  async createDirectory(value: string, signal?: AbortSignal): Promise<void> {
+    if (/[\0\r\n]/.test(value)) throw new Error('Invalid FTP directory path')
+    const response = await this.run(() => this.client.send('MKD ' + value), signal)
+    if (response.code < 200 || response.code >= 300) throw new FTPError(response)
+  }
+
   async ensureDirectory(value: string, signal?: AbortSignal): Promise<void> { await this.run(() => this.client.ensureDir(value), signal) }
 
   async move(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<void> {
