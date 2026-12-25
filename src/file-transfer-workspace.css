@@ -181,10 +181,10 @@
 .dsh-ssh-file-pathbar button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .dsh-ssh-file-pathbar input { min-width: 0; padding: 0 8px; color: var(--ssh-text); background: var(--ssh-control); border-color: color-mix(in srgb, var(--ssh-border) 72%, transparent); font-family: var(--ssh-font-mono); }
 .dsh-ssh-file-pathbar input:focus { border-color: var(--ssh-focus-ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ssh-focus-ring) 20%, transparent); }
-.dsh-ssh-file-table { min-width: 0; min-height: 0; overflow: hidden; }
+.dsh-ssh-file-table { container: ssh-transfer-table / inline-size; min-width: 0; min-height: 0; overflow: hidden; }
 .dsh-ssh-transfer-queues { min-width: 0; }
 .dsh-ssh-file-table-head,
-.dsh-ssh-file-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 108px 58px; align-items: center; column-gap: 6px; }
+.dsh-ssh-file-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 108px 88px; align-items: center; column-gap: 6px; }
 .dsh-ssh-file-table-head { height: 31px; padding: 0 11px; border-bottom: 1px solid var(--ssh-border); color: var(--ssh-text-subtle); background: transparent; font-size: var(--ssh-type-caption); font-weight: 600; }
 .dsh-ssh-file-table-head > span { min-width: 0; }
 .dsh-ssh-file-table-head button {
@@ -229,15 +229,19 @@
 .dsh-ssh-file-row svg { flex: none; width: 15px; height: 15px; fill: none; stroke: var(--ssh-text-subtle); stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
 .dsh-ssh-file-row.is-directory svg { fill: color-mix(in srgb, var(--ssh-accent) 10%, transparent); stroke: var(--ssh-accent); }
 .dsh-ssh-file-row > span.dsh-ssh-file-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: visible; }
+.dsh-ssh-file-row-actions .dsh-ssh-copy-url,
 .dsh-ssh-file-row-delete,
 .dsh-ssh-file-row-download { appearance: none; display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 7px; color: var(--ssh-text-subtle); background: transparent; text-decoration: none; cursor: pointer; }
+.dsh-ssh-file-row-actions .dsh-ssh-copy-url:hover,
 .dsh-ssh-file-row-download:hover { color: var(--ssh-accent-strong); background: color-mix(in srgb, var(--ssh-accent) 10%, transparent); }
 .dsh-ssh-file-row-delete:hover { color: var(--ssh-danger); background: color-mix(in srgb, var(--ssh-danger) 8%, transparent); }
 .dsh-ssh-file-row-delete:active,
+.dsh-ssh-file-row-actions .dsh-ssh-copy-url:active,
 .dsh-ssh-file-row-download:active { transform: scale(.94); }
 .dsh-ssh-file-row-delete:focus-visible { outline: 2px solid color-mix(in srgb, var(--ssh-danger) 42%, transparent); outline-offset: 1px; }
+.dsh-ssh-file-row-actions .dsh-ssh-copy-url:focus-visible,
 .dsh-ssh-file-row-download:focus-visible { outline: 2px solid var(--ssh-focus-ring); outline-offset: 1px; }
-.dsh-ssh-file-row :is(.dsh-ssh-file-row-delete, .dsh-ssh-file-row-download) svg { fill: none; stroke: currentColor; }
+.dsh-ssh-file-row :is(.dsh-ssh-file-row-delete, .dsh-ssh-file-row-download, .dsh-ssh-copy-url) svg { fill: none; stroke: currentColor; }
 .dsh-ssh-file-loading,
 .dsh-ssh-file-error { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 120px; color: var(--ssh-text-subtle); }
 .dsh-ssh-file-error { color: var(--ssh-danger); }
@@ -916,11 +920,19 @@
   .dsh-ssh-transfer-panes .dsh-ssh-file-pane + .dsh-ssh-file-pane { border-left: 1px solid var(--ssh-glass-separator); }
   .dsh-ssh-transfer-panes .dsh-ssh-file-pane:nth-child(n) { border-top: 0; }
   .dsh-ssh-file-table-head,
-  .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 86px 58px; }
+  .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 86px 88px; }
   .dsh-ssh-transfer-queue-heading { min-height: 46px; padding-inline: 12px 9px; }
   .dsh-ssh-transfer-job-list { padding-inline: 6px; }
   .dsh-ssh-transfer-job-list article { min-width: 235px; }
   .dsh-ssh-file-pathbar input { font-size: 16px; }
+}
+@container ssh-transfer-table (max-width: 415px) {
+  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 88px; }
+  .dsh-ssh-file-table-head > :nth-child(3), .dsh-ssh-file-row > :nth-child(3) { display: none; }
+}
+@container ssh-transfer-table (max-width: 280px) {
+  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 88px; padding-inline: 6px; }
+  .dsh-ssh-file-table-head > :nth-child(2), .dsh-ssh-file-row > :nth-child(2) { display: none; }
 }
 @container ssh-ftp (max-width: 700px) {
   .dsh-ssh-ftp-manager { grid-template-columns: minmax(0, 1fr); }

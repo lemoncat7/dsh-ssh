@@ -2038,7 +2038,7 @@ body[data-ds-dark-theme] :is(
   }
   .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-columns,
   .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-row {
-    grid-template-columns: minmax(120px, 1fr) 64px 28px;
+    grid-template-columns: minmax(0, 1fr) 64px var(--ssh-row-actions);
   }
   .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-columns > :nth-child(3),
   .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-row > :nth-child(3) {
@@ -2516,6 +2516,7 @@ body[data-ds-dark-theme] :is(
   line-height: 1.4;
 }
 .dsh-ssh-sftp-table {
+  --ssh-row-actions: 60px;
   min-width: 0;
   container-type: inline-size;
   container-name: ssh-file-table;
@@ -2530,7 +2531,7 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-sftp-columns,
 .dsh-ssh-sftp-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 58px 120px 60px;
+  grid-template-columns: minmax(0, 1fr) 58px 120px var(--ssh-row-actions);
   align-items: center;
   gap: 7px;
 }
@@ -3608,7 +3609,7 @@ body[data-ds-dark-theme] :is(
 }
 .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-columns,
 .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-row {
-  grid-template-columns: minmax(0, 1fr) 90px 120px 60px;
+  grid-template-columns: minmax(0, 1fr) 90px 120px var(--ssh-row-actions);
 }
 .dsh-ssh-sftp.is-workspace .dsh-ssh-sftp-columns {
   min-height: 34px;
@@ -3679,11 +3680,18 @@ body[data-ds-dark-theme] :is(
 }
 
 /* Fit the file pane itself, not the browser viewport beside a wide terminal. */
+.dsh-ssh-sftp-table[data-ssh-extra-action] { --ssh-row-actions: 92px; }
 .dsh-ssh-sftp-row-actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 4px; }
+.dsh-ssh-sftp-row-actions .dsh-ssh-copy-url,
 .dsh-ssh-sftp-row-download { display: grid; flex: none; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 7px; color: var(--ssh-text-muted); background: transparent; text-decoration: none; }
+.dsh-ssh-sftp-row-actions .dsh-ssh-copy-url:hover,
 .dsh-ssh-sftp-row-download:hover { color: var(--ssh-text); background: var(--ssh-hover); }
+.dsh-ssh-sftp-row-actions .dsh-ssh-copy-url:focus-visible,
 .dsh-ssh-sftp-row-download:focus-visible { outline: 2px solid var(--ssh-text-muted); outline-offset: -2px; }
 .dsh-ssh-sftp-row .dsh-ssh-sftp-row-actions > .dsh-ssh-context-action { transform: none; }
+button.dsh-ssh-copy-url { cursor: pointer; }
+button.dsh-ssh-copy-url[data-result="copied"] svg { color: var(--ssh-success); }
+button.dsh-ssh-copy-url[data-result="failed"] svg { color: var(--ssh-danger); }
 .dsh-ssh-sftp-pathbar.has-follow { grid-template-columns: 30px minmax(0, 1fr) repeat(3, 30px); }
 .dsh-ssh-sftp-pathbar.has-follow.has-upload { grid-template-columns: 30px minmax(0, 1fr) repeat(4, 30px) auto; }
 @container ssh-pathbar (max-width: 330px) {
@@ -3696,10 +3704,10 @@ body[data-ds-dark-theme] :is(
 .dsh-ssh-sftp-pathbar .dsh-ssh-follow-directory[aria-pressed="true"] { background: var(--ssh-selected); color: var(--ssh-text); box-shadow: inset 0 -2px var(--ssh-text-muted); }
 .dsh-ssh-sftp-pathbar .dsh-ssh-follow-directory[data-waiting="true"] { box-shadow: none; color: var(--ssh-text-muted); }
 @container ssh-file-table (max-width: 480px) {
-  .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-columns, .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-row { grid-template-columns: minmax(0, 1fr) 56px 60px; }
+  .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-columns, .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-row { grid-template-columns: minmax(0, 1fr) 56px var(--ssh-row-actions); }
   .dsh-ssh-sftp-columns > :nth-child(3), .dsh-ssh-sftp-row > :nth-child(3) { display: none; }
 }
 @container ssh-file-table (max-width: 280px) {
-  .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-columns, .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-row { grid-template-columns: minmax(0, 1fr) 60px; gap: 4px; padding-inline: 6px; }
+  .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-columns, .dsh-ssh-sftp .dsh-ssh-sftp-table .dsh-ssh-sftp-row { grid-template-columns: minmax(0, 1fr) var(--ssh-row-actions); gap: 4px; padding-inline: 6px; }
   .dsh-ssh-sftp-columns > :nth-child(2), .dsh-ssh-sftp-row > :nth-child(2) { display: none; }
 }

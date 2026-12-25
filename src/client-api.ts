@@ -55,7 +55,7 @@ export interface FtpProfileView {
   initialPath: string; connectTimeoutMs: number; tlsServerName?: string
   credential: CredentialView
 }
-export interface FileEndpointView { id: string; kind: 'sftp' | 'ftp'; protocol: 'sftp' | 'ftp' | 'ftps-explicit' | 'ftps-implicit'; name: string; group?: string; address: string; initialPath: string }
+export type FileEndpointView = import('./remote-files.js').RemoteEndpointView
 export interface TransferJobView {
   id: string; ownerId: string; state: 'queued' | 'scanning' | 'transferring' | 'completed' | 'failed' | 'cancelled'
   request: { sourceEndpointId: string; sourcePaths: string[]; destinationEndpointId: string; destinationDirectory: string; conflictPolicy: 'fail' | 'skip' | 'overwrite' | 'rename' }

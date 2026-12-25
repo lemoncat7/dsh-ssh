@@ -12,6 +12,7 @@ export class SftpFileSystemAdapter implements RemoteFileSystemAdapter {
     const profile = this.store.profile(id)
     return profile === undefined ? undefined : {
       id: endpointId('sftp', profile.id), kind: 'sftp', protocol: 'sftp', name: profile.name,
+      host: profile.host, port: profile.port,
       ...(profile.group === undefined ? {} : { group: profile.group }),
       address: `${profile.username}@${profile.host}:${profile.port}`, initialPath: '~',
     }

@@ -2,6 +2,10 @@
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
   "new-folder.title": { "zh": "新建文件夹", "en": "New folder" },
+  "remote-url.copy": { "zh": "复制 URL", "en": "Copy URL" },
+  "remote-url.copyEntry": { "zh": "复制 {0} 的 URL", "en": "Copy URL for {0}" },
+  "remote-url.copied": { "zh": "已复制 URL", "en": "URL copied" },
+  "remote-url.failed": { "zh": "复制 URL 失败，请检查地址和剪贴板权限", "en": "Could not copy URL. Check the address and clipboard permissions." },
   "new-folder.name": { "zh": "文件夹名称", "en": "Folder name" },
   "new-folder.create": { "zh": "创建", "en": "Create" },
   "new-folder.creating": { "zh": "正在创建…", "en": "Creating…" },

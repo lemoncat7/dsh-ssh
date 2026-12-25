@@ -10,6 +10,8 @@ export interface RemoteEndpointView {
   id: string
   kind: RemoteEndpointKind
   protocol: 'sftp' | 'ftp' | 'ftps-explicit' | 'ftps-implicit'
+  host: string
+  port: number
   name: string
   group?: string
   address: string

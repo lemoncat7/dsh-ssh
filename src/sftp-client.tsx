@@ -21,6 +21,8 @@ import {
 } from './client-api.js'
 import { REMOTE_FILES_DRAG_TYPE, isNavigableRemoteEntry, parseRemoteFilesDragPayload, remoteDropOperation, type RemoteFilesDragPayload } from './file-transfer-intent.js'
 import { executeRemoteFileDrop } from './remote-file-drop.js'
+import { CopyRemoteUrl } from './copy-remote-url.js'
+import type { RemoteUrlTarget } from './remote-file-url.js'
 import { useNewFolder } from './new-folder.js'
 import { FileEntryDeleteDialog } from './file-entry-delete-dialog.js'
 import { explorerInputPath } from './explorer-path.js'
@@ -59,6 +61,7 @@ interface SftpExplorerProps {
   loadPathEntry(path: string, signal?: AbortSignal): Promise<SftpEntryView>
   fileUrl(path: string, inline?: boolean): string
   uploadFile?(directory: string, file: File, overwrite: boolean): Promise<unknown>
+  remoteUrlTarget?: RemoteUrlTarget
   remoteTarget?: FilePaneTarget & { endpointName: string }
   deletion?: FileDeletion
 }
@@ -107,7 +110,7 @@ export function ActivitySftpBrowser({ sessionId, profile, profiles, browsingRevi
     <label><span className="sr-only">{t("sftp-client.selectRemoteHost")}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select><small>{profile.username}@{profile.host}:{profile.port}</small></label>
   </div>
   const key = remoteExplorerKey(sessionId, profile, browsingRevision)
-  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} remoteTarget={{ paneId, sessionId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
+  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} remoteUrlTarget={profile} initialPath={profile.cwd} mountedDirectories={profile.mountedDirectories} header={header} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} remoteTarget={{ paneId, sessionId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
 }
 
 // The server applies the profile timeout during connection setup. Bound the
@@ -125,7 +128,7 @@ export function ActivityFtpBrowser({ sessionId, profile, profiles, browsingRevis
   const uploadFile = useCallback((directory: string, file: File) => uploadActivityFtpFile(sessionId, endpointId, directory, file), [sessionId, endpointId])
   const header = <div className="dsh-ssh-sftp-hostbar"><span className="dsh-ssh-host-monogram">{profile.name.slice(0, 1).toUpperCase()}</span><label><span className="sr-only">{t('sftp-client.selectRemoteHost')}</span><select value={profile.id} onChange={event => onProfile(event.target.value)}>{profiles.map(item => <option value={item.id} key={item.id}>{item.name}{item.kind === 'ftp' ? ` · ${item.protocol === 'ftp' ? 'FTP' : 'FTPS'}` : ''}</option>)}</select><small>{profile.protocol === 'ftp' ? 'FTP' : 'FTPS'} · {profile.username}@{profile.host}:{profile.port}</small></label></div>
   const key = remoteExplorerKey(sessionId, profile, browsingRevision)
-  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} initialPath={profile.cwd} header={header} ftp loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile, remoteTarget: { paneId, sessionId, endpointId, endpointName: profile.name } } : {}} />
+  return <SftpExplorer key={key} persistenceKey={key} retainListing={browsingRevision !== undefined} remoteUrlTarget={profile} initialPath={profile.cwd} header={header} ftp loadDirectory={loadDirectory} loadPathEntry={loadPathEntry} loadPreview={loadPreview} fileUrl={fileUrl} downloadAllowed={canTransfer} allowOverwrite={false} {...canTransfer ? { uploadFile, remoteTarget: { paneId, sessionId, endpointId, endpointName: profile.name } } : {}} />
 }
 
 export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, embedded = false, terminalPath, paneKey, initialFollow = true }: { paneKey?: string; initialFollow?: boolean; profile: ProfileView; initialPath?: string; onEdit?(): void; onDelete?(): void; embedded?: boolean; terminalPath?: string | undefined }): JSX.Element {
@@ -142,11 +145,11 @@ export function ProfileSftpPane({ profile, initialPath = '~', onEdit, onDelete, 
   const remove = useCallback((directory: string, paths: string[]) => deleteFileEndpointEntries({ paneId, endpointId, directory, paths }), [endpointId, paneId])
   return <div className={`dsh-ssh-profile-sftp-pane${embedded ? ' is-embedded' : ''}`}>
     {!embedded && <div className="dsh-ssh-content-heading"><div><h1>{embedded ? 'SFTP' : `${profile.name} · SFTP`}</h1><p>{embedded ? initialPath : `${profileAddress(profile)} · ${initialPath}`}</p></div><div className="dsh-ssh-heading-actions">{onDelete && <button type="button" className="dsh-ssh-icon-button is-danger" aria-label={t("client.deleteHost", [profile.name])} title={t("client.deleteHost2")} onClick={onDelete}><IconTrashOutline16 size={16} /></button>}{onEdit && <button type="button" className="dsh-ssh-secondary-button" onClick={onEdit}><IconEditOutline16 size={16} />{t("client.editHost")}</button>}</div></div>}
-    <SftpExplorer key={profile.id} workspace initialPath={embedded ? mapTerminalSftpPath(initialPath, profile.sftpPathMappings) : initialPath} followPath={embedded && following && terminalPath !== undefined ? mapTerminalSftpPath(terminalPath, profile.sftpPathMappings) : undefined} followControl={embedded && <button type="button" className="dsh-ssh-follow-directory" aria-label={t('sftp-client.followTerminal')} aria-pressed={following} data-waiting={following && terminalPath === undefined} title={terminalPath === undefined ? t('sftp-client.followWaiting') : t('sftp-client.followHint')} onClick={() => setFollowing(value => !value)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2" /></svg></button>} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} remoteTarget={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
+    <SftpExplorer key={profile.id} remoteUrlTarget={profile} workspace initialPath={embedded ? mapTerminalSftpPath(initialPath, profile.sftpPathMappings) : initialPath} followPath={embedded && following && terminalPath !== undefined ? mapTerminalSftpPath(terminalPath, profile.sftpPathMappings) : undefined} followControl={embedded && <button type="button" className="dsh-ssh-follow-directory" aria-label={t('sftp-client.followTerminal')} aria-pressed={following} data-waiting={following && terminalPath === undefined} title={terminalPath === undefined ? t('sftp-client.followWaiting') : t('sftp-client.followHint')} onClick={() => setFollowing(value => !value)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2" /></svg></button>} loadPathEntry={loadPathEntry} loadDirectory={loadDirectory} loadPreview={loadPreview} saveMarkdown={saveMarkdown} fileUrl={fileUrl} uploadFile={uploadFile} remoteTarget={{ paneId, endpointId, endpointName: profile.name }} deletion={{ locationName: profile.name, locationKind: 'remote', remove }} />
   </div>
 }
 
-function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, remoteTarget, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
+function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath, followPath, followControl, nativeSessionId, header, mountedDirectories, workspace = false, loadDirectory, loadPreview, saveMarkdown, loadPathEntry, fileUrl, uploadFile, remoteTarget, remoteUrlTarget, deletion, downloadAllowed = true, allowOverwrite = true }: SftpExplorerProps): JSX.Element {
   const locale = useSshLocale()
   const operations = ftp ? undefined : remoteTarget
   const [expanded, setExpanded] = useState(false)
@@ -366,7 +369,7 @@ function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath,
       {pendingOverwrite !== undefined && <div className="dsh-ssh-upload-conflict" role="alert"><span><strong>{t("sftp-client.aFileWithTheSameNameExists")}</strong><small>{pendingOverwrite.file.name}</small></span><span><button type="button" onClick={() => { const pending = pendingOverwrite; setPendingOverwrite(undefined); void uploadFiles(pending.remaining, pending.directory) }}>{t("sftp-client.skip")}</button><button type="button" className="is-primary" disabled={uploading !== undefined} onClick={() => { const pending = pendingOverwrite; void uploadFiles([pending.file, ...pending.remaining], pending.directory, true) }}>{t("sftp-client.overwriteAndUpload")}</button></span></div>}
       {operationMessage && <div className="dsh-ssh-sftp-operation-status" role="status"><span>{operationMessage}</span><button type="button" aria-label={t("sftp-client.dismissNotice")} onClick={() => setOperationMessage(undefined)}><IconCloseOutline16 size={14} /></button></div>}
       {error && <p id={errorId} className="dsh-ssh-directory-error" role="alert">{error}</p>}
-      <div ref={tableRef} onContextMenu={newFolder.onContextMenu} className="dsh-ssh-sftp-table dsh-ssh-scroll-surface" role="grid" aria-busy={loading} onScroll={event => {
+      <div ref={tableRef} data-ssh-extra-action={remoteUrlTarget && deletion ? true : undefined} className="dsh-ssh-sftp-table dsh-ssh-scroll-surface" role="grid" aria-busy={loading} onScroll={event => {
         scrollTop.current = event.currentTarget.scrollTop
         if (directory && !loading) saveExplorerState(persistenceKey, { directory: directory.path, scrollTop: scrollTop.current, sort })
       }}>
@@ -391,6 +394,7 @@ function SftpExplorer({ persistenceKey, retainListing, ftp = false, initialPath,
               <small title={modified.full}>{modified.compact}</small>
               <div className="dsh-ssh-sftp-row-actions">
                 {downloadAllowed && entry.kind === 'file' && <a className="dsh-ssh-sftp-row-download dsh-ssh-context-action" draggable={false} href={fileUrl(entry.path)} download={entry.name} aria-label={t('sftp-client.downloadEntry', [entry.name])} title={t('sftp-client.downloadEntry', [entry.name])} onClick={trackDownloadClick}><IconDownloadOutline16 size={14} /></a>}
+                {remoteUrlTarget && <CopyRemoteUrl target={remoteUrlTarget} entry={entry} className="dsh-ssh-context-action" />}
                 {deletion !== undefined && <button type="button" className="dsh-ssh-sftp-row-delete dsh-ssh-context-action" draggable={false} aria-label={t("client.delete2", [entry.name])} title={t("client.delete2", [entry.name])} onClick={event => { event.stopPropagation(); setDeleteTarget(entry) }}><IconTrashOutline16 size={14} /></button>}
               </div>
             </div>})}

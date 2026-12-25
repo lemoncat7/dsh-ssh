@@ -44,9 +44,12 @@ const bundle = await build({
 const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath: process.env.DSH_CHROMIUM_EXECUTABLE })
 try {
   for (const mode of ['ftp', 'sftp', 'terminal', 'transfer']) {
-    const page = await browser.newPage({ viewport: { width: mode === 'transfer' ? 780 : mode === 'terminal' ? 250 : 320, height: 510 } })
+    const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'], viewport: { width: mode === 'transfer' ? 780 : mode === 'terminal' ? 250 : 320, height: 510 } })
     page.setDefaultTimeout(9000)
-    const errors = [], requests = [], entries = []
+    const file = 'setup #1.exe'
+    const errors = [], requests = [], entries = [{ name: file, path: '/files/' + file, size: 32, kind: 'file', modifiedAt: 1 }]
+    const downloads = []
+    page.on('download', download => downloads.push(download.suggestedFilename()))
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url()), query = url.searchParams
@@ -54,7 +57,10 @@ try {
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<link rel="stylesheet" href="/fixture.css"><style>body{margin:0}#root{height:100vh;width:100vw}</style><div id="root" class="dsh-ssh-workspace"></div><script src="/fixture.js"></script>' })
       if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles.find(f => f.path.endsWith('.js')).text })
       if (url.pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: bundle.outputFiles.find(f => f.path.endsWith('.css')).text })
-      if (url.pathname.endsWith('/endpoints')) return reply([{ name:'Test', kind:'ftp', protocol:'ftp', id:'ftp:f', initialPath:'/files', address:'fixture' }])
+      if (url.pathname.endsWith('/endpoints')) return reply([
+        { name:'Test', kind:'ftp', protocol:'ftp', id:'ftp:f', initialPath:'/files', host:'192.0.2.1', port:21, address:'user@192.0.2.1:21' },
+        { name:'Test SSH', kind:'sftp', protocol:'sftp', id:'sftp:h', initialPath:'/files', host:'build.example.com', port:2222, address:'user@build.example.com:2222' },
+      ])
       if (url.pathname.endsWith('/jobs')) return reply([])
       if (url.pathname.endsWith('/preferences')) return reply({ uploadConcurrency: 4, downloadConcurrency: 4 })
       if (req.method() === 'POST' && url.pathname.endsWith('/file-transfer/directory')) {
@@ -73,14 +79,14 @@ try {
     if (mode === 'transfer') {
       await page.locator('.dsh-ssh-endpoint-row').first().click()
       await page.getByRole('button', { name:'2 栏' }).first().click()
-      await page.locator('.dsh-ssh-endpoint-row').first().click()
+      await page.locator('.dsh-ssh-endpoint-row').last().click()
     }
     const button = page.getByRole('button', { name: '新建文件夹', exact: true }).first()
     const grid = page.getByRole('grid').first()
     const menu = page.getByRole('menuitem', { name: '新建文件夹' })
     const dialog = page.locator('.dsh-ssh-new-folder')
     const input = dialog.getByRole('textbox')
-    await grid.locator('.dsh-ssh-sftp-state, .dsh-ssh-table-empty').first().waitFor()
+    await grid.getByRole('row').filter({ hasText: file }).waitFor()
     assert.ok(await button.evaluate(el => el.closest('form').scrollWidth <= el.closest('form').clientWidth), mode + ' toolbar should fit')
     if (mode === 'sftp') {
       await page.getByRole('button', { name: '展开目录' }).click()
@@ -102,13 +108,49 @@ try {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
     if (mode === 'sftp') assert.ok(await page.locator('.dsh-ssh-preview-modal').isVisible())
-    await grid.click({ button: 'right' })
-    await menu.waitFor()
-    await page.keyboard.press('Escape')
-    await menu.waitFor({ state: 'detached' })
+    await grid.click({ button: 'right', position: { x: 10, y: 120 } })
+    assert.equal(await menu.count(), 0)
+    assert.equal(await dialog.count(), 0)
     if (mode === 'sftp') assert.ok(await page.locator('.dsh-ssh-preview-modal').isVisible())
-    await grid.click({ button: 'right' })
-    await menu.click()
+    const origins = mode === 'transfer' ? ['ftp://192.0.2.1:21', 'sftp://build.example.com:2222']
+      : [mode === 'ftp' ? 'ftps://fixture:21' : 'sftp://fixture:21']
+    for (const [i, origin] of origins.entries()) {
+      const row = page.getByRole('grid').nth(i).getByRole('row').filter({ hasText: file })
+      await row.click({ button:'right' })
+      assert.equal(await menu.count(), 0)
+      await row.hover()
+      const copy = row.getByRole('button', { name: '复制 ' + file + ' 的 URL' })
+      await copy.click()
+      await row.locator('[data-result="copied"]').waitFor()
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + '/files/setup%20%231.exe')
+      assert.ok(await row.evaluate(el => {
+        const buttons = [...el.querySelectorAll('a[download],button')].map(b => b.getBoundingClientRect())
+        return buttons.every((b, i) => b.width >= 24 && b.right <= el.getBoundingClientRect().right && (!i || b.left >= buttons[i-1].right))
+      }), mode + ' actions should fit without overlap')
+      assert.equal(await dialog.count(), 0)
+      assert.equal(downloads.length, 0)
+      if (mode === 'sftp') {
+        // HTTP fallback inside the expanded directory dialog, with the keyboard focus retained.
+        await page.evaluate(async () => {
+          window.realClipboard = navigator.clipboard
+          await window.realClipboard.writeText('before')
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+        })
+        await copy.press('Enter')
+        assert.equal(await page.evaluate(() => window.realClipboard.readText()), origin + '/files/setup%20%231.exe')
+        assert.ok(await copy.evaluate(el => el === document.activeElement))
+        await page.evaluate(() => {
+          delete navigator.clipboard
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied') } } })
+          document.execCommand = () => false
+        })
+        await copy.click()
+        await row.locator('[data-result="failed"]').waitFor()
+        assert.equal(await row.locator('textarea').count(), 0)
+        assert.equal(downloads.length, 0)
+      }
+    }
+    await button.click()
     await input.fill('资料 1')
     if (mode === 'terminal') {
       await page.evaluate(() => window.setPath('/elsewhere'))
@@ -118,14 +160,12 @@ try {
     if (mode === 'transfer') await dialog.getByRole('button', { name:'创建', exact:true }).click()
     else await input.press('Enter')
     await dialog.waitFor({ state:'detached' })
-    await page.getByRole('row').filter({ hasText:'资料 1' }).nth(mode === 'transfer' ? 1 : 0).waitFor()
+    await grid.getByRole('row').filter({ hasText:'资料 1' }).waitFor()
     assert.equal(requests.length, 3)
     assert.deepEqual(requests[2], [mode === 'ftp' || mode === 'transfer' ? 'ftp:f' : 'sftp:h', mode === 'ftp' || mode === 'sftp' ? 'owner' : null, '/files', '资料 1', '1'])
     if (mode === 'ftp') {
       await grid.getByRole('row').filter({ hasText: '资料 1' }).click({ button: 'right' })
-      await menu.waitFor()
-      await grid.click({ position: { x: 10, y: 200 } })
-      await menu.waitFor({ state: 'detached' })
+      assert.equal(await menu.count(), 0)
       await button.click()
       await input.fill('old-session')
       await page.evaluate(() => window.setSession('reader'))
@@ -136,6 +176,6 @@ try {
     }
     assert.deepEqual(errors, [])
     await page.close()
-    console.log('PASS new folder in ' + mode)
+    console.log('PASS toolbar folder creation, no context menu and URL copy in ' + mode)
   }
 } finally { await browser.close() }

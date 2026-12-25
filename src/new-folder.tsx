@@ -1,6 +1,5 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError, createFileEndpointDirectory, type FilePaneTarget } from './client-api.js'
-import { HostActionMenu } from './host-action-menu.js'
 import { t } from './i18n.js'
 import { isRemoteDirectoryName } from './remote-directory-name.js'
 import { Dialog, Field, errorMessage } from './ui-components.js'
@@ -8,33 +7,16 @@ import { useSshLocale } from './use-ssh-locale.js'
 
 type FolderTarget = FilePaneTarget & { endpointName: string }
 
-/** The toolbar and the file list both create in the displayed directory. */
 export function useNewFolder(target: FolderTarget | undefined, directory: string | undefined, busy: boolean, onCreated: () => void) {
   useSshLocale()
-  const [open, setOpen] = useState<'dialog' | { x: number; y: number }>()
-  const close = useCallback(() => setOpen(undefined), [])
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
   useLayoutEffect(close, [target?.paneId, target?.endpointId, target?.sessionId, directory, close])
   const disabled = busy || directory === undefined
-  const show = (): void => { if (!disabled) setOpen('dialog') }
   const label = t('new-folder.title')
-  const onContextMenu = (event: MouseEvent<HTMLElement>): void => {
-    if (!target || disabled || event.defaultPrevented || event.shiftKey) return
-    if (event.target instanceof Element && event.target.closest('button,a,input,textarea,[contenteditable]')) return
-    const selection = window.getSelection()
-    if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return
-    event.preventDefault()
-    event.stopPropagation()
-    setOpen({ x: event.clientX, y: event.clientY })
-  }
-  const button = target && <button type="button" aria-label={label} title={label} disabled={disabled} onClick={show}><FolderPlus /></button>
-  const overlay = target && directory !== undefined && open && (open === 'dialog'
-    ? <NewFolderDialog target={target} directory={directory} onClose={close} onCreated={onCreated} />
-    : <HostActionMenu anchor={open} label={label} onDismiss={close} onKeyDown={event => {
-      if (event.key === 'Escape' || event.key === 'Tab') { event.stopPropagation(); close() }
-    }}>
-      <button type="button" role="menuitem" disabled={disabled} onClick={show}><FolderPlus />{label}</button>
-    </HostActionMenu>)
-  return { button, onContextMenu, overlay, active: open !== undefined }
+  const button = target && <button type="button" aria-label={label} title={label} disabled={disabled} onClick={() => setOpen(true)}><FolderPlus /></button>
+  const overlay = target && directory !== undefined && open && <NewFolderDialog target={target} directory={directory} onClose={close} onCreated={onCreated} />
+  return { button, overlay, active: open }
 }
 
 function FolderPlus(): JSX.Element {

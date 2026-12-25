@@ -272,6 +272,7 @@ function ftpEntry(directory: string, entry: FileInfo): RemoteFileEntry {
 function ftpEndpoint(profile: FtpProfile): RemoteEndpointView {
   return {
     id: endpointId('ftp', profile.id), kind: 'ftp', protocol: profile.protocol, name: profile.name,
+    host: profile.host, port: profile.port,
     ...(profile.group === undefined ? {} : { group: profile.group }),
     address: `${profile.username}@${profile.host}:${profile.port}`, initialPath: profile.initialPath,
   }
