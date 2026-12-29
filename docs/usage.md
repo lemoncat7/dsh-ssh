@@ -19,7 +19,7 @@ dsh plugin --profile web add @lemoncat7/dsh-ssh@latest
 
 ## 能力
 
-- SSH 密码、私钥和 SSH Agent 认证
+- SSH 支持密码、私钥和 SSH Agent 认证。选择「密码」时优先使用普通密码认证。服务器仅提供键盘交互认证（`keyboard-interactive`）和公钥等方式时，插件会自动回答单个可识别的隐藏密码提示，支持主机密码和密钥库凭据。每次连接最多提交一次密码。遇到验证码、多项提示或要求更改密码时，插件会停止并说明原因。
 - HTTP CONNECT、SOCKS5 和 SSH 跳板代理
 - 本地转发（`-L`）、远程转发（`-R`）和动态 SOCKS5 转发（`-D`）
 - 浏览器交互终端，支持输入、增量输出、窗口尺寸同步和主动断开

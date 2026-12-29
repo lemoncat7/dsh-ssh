@@ -228,8 +228,48 @@ async function connectClient(
     client.on('error', failed)
     client.once('close', closed)
     if (signal?.aborted) { abort(); return }
+    if (typeof config.password === 'string') configurePasswordAuth(config, client, config.password, finishReject)
     try { client.connect(config) } catch (error) { finishReject(error instanceof Error ? error : new Error(String(error))) }
   })
+}
+
+function configurePasswordAuth(config: ConnectConfig, client: SshClient, password: string, reject: (error: Error) => void): void {
+  let selected = false
+  let answered = false
+  const fail = (code: string, message: string): void => {
+    reject(Object.assign(new Error(message), { code, level: 'client-authentication' }))
+  }
+  const interactiveRequired = (): void => fail('SSH_INTERACTIVE_REQUIRED', 'SSH 服务器要求额外验证或无法识别的交互输入，无法仅凭已保存的密码登录。')
+
+  config.tryKeyboard = true
+  config.authHandler = (methods, partial, next) => {
+    // ssh2 passes null initially. Ask for the server's methods before sending any password.
+    if (methods == null) return next('none')
+    if (partial) return interactiveRequired()
+    // A rejected password must not be retried via the other method.
+    if (selected) return false
+    selected = true
+    // Some servers return an empty method list even though password auth works.
+    if (!methods.length || methods.includes('password')) return next('password')
+    if (methods.includes('keyboard-interactive')) return next('keyboard-interactive')
+    if (methods.includes('publickey')) return fail('SSH_PUBLIC_KEY_REQUIRED', 'SSH 服务器不接受密码登录，请使用私钥或 SSH Agent。')
+    return fail('SSH_PASSWORD_UNSUPPORTED', 'SSH 服务器不支持密码登录。')
+  }
+  client.on('keyboard-interactive', (name, instructions, _lang, prompts, finish) => {
+    const prompt = prompts[0]
+    if (answered || prompts.length !== 1 || !prompt || prompt.echo !== false) return interactiveRequired()
+    const challenge = [name, instructions, prompt.prompt].join(' ')
+    if (/\b(?:otp|totp|2fa|mfa|pin|passcode|verification code|one[- ]time)\b|验证码|动态口令|动态密码|一次性密码/i.test(challenge)
+      || !isPasswordPrompt(prompt.prompt)) return interactiveRequired()
+    answered = true
+    finish([password])
+  })
+  client.on('change password', () => fail('SSH_PASSWORD_CHANGE_REQUIRED', 'SSH 服务器要求更改密码，请先更新密码再连接。'))
+}
+
+function isPasswordPrompt(text: string): boolean {
+  // Accept common PAM labels, including FreeBSD's "Password for user@host:".
+  return /^(?:\([^()\s]+\)\s*)?(?:password(?:\s+for\s+[^\s:]+)?|[^\s:]+['’]s password|密码|密碼|口令)\s*[:：]?$/i.test(text.trim())
 }
 
 function forwardOut(client: SshClient, host: string, port: number, timeoutMs: number, signal?: AbortSignal): Promise<ClientChannel> {

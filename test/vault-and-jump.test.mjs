@@ -27,6 +27,123 @@ test('uses a vault credential without copying it into the SSH profile', async t 
   assert.deepEqual(await fixture.vault.read('host-vault'), {})
 })
 
+test('a vault-backed jump host can require a single PAM password instead of password auth', async t => {
+  const { store, vault, connector } = await createFixture(t)
+  const methods = []
+  const jump = await createServer(t, {
+    forward: true,
+    authenticate(ctx) {
+      methods.push(ctx.method)
+      if (ctx.method !== 'keyboard-interactive') return ctx.reject(['publickey', 'keyboard-interactive'])
+      ctx.prompt({ prompt: 'Password for vault-user@host: ', echo: false }, answers => {
+        if (ctx.username === 'vault-user' && answers[0] === 'vault-password') ctx.accept()
+        else ctx.reject()
+      })
+    },
+  })
+  const target = await createServer(t, { username: 'tester', password: 'target-password', label: 'target' })
+  await store.update(state => {
+    state.credentialEntries.push({ id: 'shared', name: 'Shared', username: 'vault-user', authType: 'password', createdAt: 1, updatedAt: 1 })
+    state.profiles.push(profile('jump', jump.port, { credentialId: 'shared' }), profile('target', target.port))
+  })
+  await vault.replaceEntry('shared', { password: 'vault-password' })
+  await vault.replace('target', { password: 'target-password' })
+  await pin(store, connector, 'jump')
+  await pin(store, connector, 'target')
+  assert.deepEqual(methods, [], 'do not authenticate before host key confirmation')
+  await store.update(state => { state.profiles.find(p => p.id === 'target').proxy = { type: 'jump', profileIds: ['jump'] } })
+  const result = await executeSshCommand(connector, 'target', 'hostname', 5000, 1000)
+  assert.match(result.stdout, /^target:/)
+  assert.deepEqual(methods, ['none', 'keyboard-interactive'])
+})
+
+test('password login selects one advertised method and never retries a rejected password', async t => {
+  const { store, vault, connector } = await createFixture(t)
+  let offered, partial = false, changeRequired = false
+  const methods = []
+  const target = await createServer(t, {
+    authenticate(ctx) {
+      methods.push(ctx.method)
+      if (ctx.method === 'password') {
+        if (changeRequired) return ctx.requestChange('Update your password', () => ctx.reject())
+        if (partial) return ctx.reject(['keyboard-interactive'], true)
+        if (ctx.password === 'correct') return ctx.accept()
+      }
+      if (ctx.method === 'keyboard-interactive') {
+        return ctx.prompt({ prompt: 'Password: ', echo: false }, answers => {
+          if (answers[0] === 'correct') ctx.accept()
+          else ctx.reject(offered)
+        })
+      }
+      ctx.reject(offered)
+    },
+  })
+  await store.update(state => state.profiles.push(profile('target', target.port)))
+  await vault.replace('target', { password: 'fixture' })
+  await pin(store, connector, 'target')
+  const connect = password => {
+    methods.length = 0
+    return connector.connectDraft(store.profile('target'), { password })
+  }
+  for (offered of [['password'], ['keyboard-interactive', 'password'], ['keyboard-interactive']]) {
+    const expected = ['none', offered.includes('password') ? 'password' : 'keyboard-interactive']
+    const connection = await connect('correct')
+    connection.close()
+    assert.deepEqual(methods, expected)
+    await assert.rejects(connect('wrong'), /authentication methods failed/)
+    assert.deepEqual(methods, expected)
+  }
+  offered = ['publickey']
+  await assert.rejects(connect('correct'), { code: 'SSH_PUBLIC_KEY_REQUIRED' })
+  assert.deepEqual(methods, ['none'])
+  offered = ['password']
+  partial = true
+  await assert.rejects(connect('correct'), { code: 'SSH_INTERACTIVE_REQUIRED' })
+  assert.deepEqual(methods, ['none', 'password'])
+  changeRequired = true
+  await assert.rejects(connect('correct'), { code: 'SSH_PASSWORD_CHANGE_REQUIRED' })
+  assert.deepEqual(methods, ['none', 'password'])
+})
+
+test('interactive auth does not answer visible, ambiguous, multi-factor or repeated prompts', async t => {
+  const { store, vault, connector } = await createFixture(t)
+  const secret = { prompt: 'Password:', echo: false }
+  const otp = { prompt: 'Verification code:', echo: false }
+  let prompts, instructions, replies
+  const target = await createServer(t, {
+    authenticate(ctx) {
+      if (ctx.method !== 'keyboard-interactive') return ctx.reject(['keyboard-interactive'])
+      const ask = () => ctx.prompt(prompts.shift(), '', instructions, answers => {
+        if (!Array.isArray(answers)) return
+        replies++
+        if (prompts.length) ask()
+        else ctx.reject()
+      })
+      ask()
+    },
+  })
+  await store.update(state => state.profiles.push(profile('target', target.port)))
+  await vault.replace('target', { password: 'fixture' })
+  await pin(store, connector, 'target')
+  for (const [rounds, hint, expected] of [
+    [[otp], '', 0],
+    [[{ prompt: 'One-time password:', echo: false }], '', 0],
+    [[{ prompt: '(OTP) Password:', echo: false }], '', 0],
+    [[{ prompt: 'Password:', echo: true }], '', 0],
+    [[{ prompt: 'New password:', echo: false }], '', 0],
+    [[secret], 'Enter your OTP', 0],
+    [[[secret, otp]], '', 0],
+    [[secret, otp], '', 1],
+    [[secret, secret], '', 1],
+  ]) {
+    prompts = rounds
+    instructions = hint
+    replies = 0
+    await assert.rejects(connector.connectDraft(store.profile('target'), { password: 'fixture' }), { code: 'SSH_INTERACTIVE_REQUIRED' })
+    assert.equal(replies, expected)
+  }
+})
+
 test('tests an unsaved SSH profile without persisting credentials', async t => {
   const fixture = await createFixture(t)
   const target = await createServer(t, { username: 'draft-user', password: 'draft-password', label: 'draft-target' })
@@ -107,6 +224,7 @@ async function createServer(t, options) {
   const server = new ssh2.Server({ hostKeys: [privateKey] }, client => {
     client.on('error', () => {})
     client.on('authentication', context => {
+      if (options.authenticate) return options.authenticate(context)
       if (context.method === 'password' && context.username === options.username && context.password === options.password) context.accept()
       else context.reject()
     })
