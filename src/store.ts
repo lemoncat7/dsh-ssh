@@ -177,7 +177,7 @@ export class SshStore {
     return () => { this.listeners.delete(listener) }
   }
 
-  update(mutator: (draft: SshState) => void): Promise<SshState> {
+  update(mutator: (draft: SshState) => void, beforePersist?: () => Promise<() => Promise<void>>): Promise<SshState> {
     const operation = this.queue.then(async () => {
       const previous = this.snapshot()
       const draft = structuredClone(this.state)
@@ -190,7 +190,10 @@ export class SshStore {
         })
       }
       validateReferences(draft)
-      await this.persist(draft)
+      // Stage dependent credential edits only after validation. Keep rollback in the same queue.
+      const rollback = await beforePersist?.()
+      try { await this.persist(draft) }
+      catch (error) { await rollback?.(); throw error }
       this.state = draft
       this.markWorkspaceChanged()
       const next = this.snapshot()

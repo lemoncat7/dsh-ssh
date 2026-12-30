@@ -1,4 +1,4 @@
-import {createSshProfile,createFtpProfile,requiredPasswordCredential,resolveFtpProfileDraft} from './profile-creation.js'
+import {createSshProfile,mergeHostSecrets,saveSshLogin,createFtpProfile,requiredPasswordCredential,resolveFtpProfileDraft} from './profile-creation.js'
 import { normalizeSftpPathMappings } from './sftp-path-mapping.js'
 import { exportConfiguration, previewConfiguration, importConfiguration } from './config-backup.js'
 import { randomBytes } from 'node:crypto'
@@ -482,8 +482,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       const body = await readObject(req)
       const draft = normalizeProfileDraft(body.profile)
       const profileId = body.profileId === undefined ? createId('preview') : requireText(body.profileId, 'profileId', 100)
-      const previousSecrets = body.profileId === undefined ? {} : await runtime.credentials.read(requiredProfile(runtime.store, profileId).id)
-      const secrets = { ...previousSecrets, ...normalizeSecrets(body.secrets) }
+      const previous = body.profileId === undefined ? undefined : requiredProfile(runtime.store, profileId)
+      const previousSecrets = previous ? await runtime.credentials.read(previous.id) : {}
+      const secrets = mergeHostSecrets(previous, previousSecrets, normalizeSecrets(body.secrets))
       const now = Date.now()
       const profile: SshProfile = { ...draft, id: profileId, port: draft.port ?? 22, proxy: draft.proxy ?? { type: 'none' }, keepAliveIntervalMs: draft.keepAliveIntervalMs ?? 15_000, connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, terminalType: draft.terminalType ?? 'xterm-256color', tags: draft.tags ?? [], createdAt: now, updatedAt: now }
       assertProfileEndpointAvailable(runtime.store.profiles(), profile, body.profileId === undefined ? undefined : profileId)
@@ -499,7 +500,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
     if (method === 'POST' && segments.length === 1) {
       requireMutationHeader(req)
       const body = await readObject(req)
-      const profile = await createSshProfile(runtime.store, runtime.credentials, body.profile, body.secrets)
+      const profile = await createSshProfile(runtime.store, runtime.credentials, body.profile, body.secrets, body)
       return sendJson(res, 201, await profileView(runtime, profile))
     }
     const id = segments[1]
@@ -594,25 +595,20 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       const body = await readObject(req)
       const draft = normalizeProfileDraft(body.profile)
       const secrets = normalizeSecrets(body.secrets)
-      const next: SshProfile = { ...previous, ...draft, port: draft.port ?? 22, proxy: draft.proxy ?? { type: 'none' }, keepAliveIntervalMs: draft.keepAliveIntervalMs ?? 15_000, connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, terminalType: draft.terminalType ?? 'xterm-256color', tags: draft.tags ?? [], id, createdAt: previous.createdAt, updatedAt: Date.now() }
+      const next: SshProfile = { ...previous, ...draft, port: draft.port ?? 22, proxy: draft.proxy ?? { type: 'none' }, keepAliveIntervalMs: draft.keepAliveIntervalMs ?? 15_000, connectTimeoutMs: draft.connectTimeoutMs ?? 15_000, terminalType: draft.terminalType ?? 'xterm-256color', tags: draft.tags ?? [], id, createdAt: previous.createdAt, updatedAt: Math.max(Date.now(), previous.updatedAt + 1) }
       if (draft.group === undefined) delete next.group
       if (draft.credentialId === undefined) delete next.credentialId
-      const previousSecrets = await runtime.credentials.read(id)
-      if (Object.keys(secrets).length > 0) await runtime.credentials.write(id, secrets)
-      try {
-        await runtime.store.update(state => {
-          assertProfileEndpointAvailable(state.profiles, next, id)
-          if (body.terminalCredentialId !== undefined) {
-            const current = state.profiles.find(profile => profile.id === id)
-            if (body.terminalCredentialId !== null && (!current || terminalTarget(current, state) !== terminalTarget(next, state))) {
-              throw httpError(409, 'Save and verify the host before assigning a terminal password')
-            }
-            setTerminalCredential(state, next, body.terminalCredentialId)
+      await saveSshLogin(runtime.store, runtime.credentials, next, secrets, body, previous, state => {
+        assertProfileEndpointAvailable(state.profiles, next, id)
+        if (body.terminalCredentialId !== undefined) {
+          const current = state.profiles.find(profile => profile.id === id)
+          if (body.terminalCredentialId !== null && (!current || terminalTarget(current, state) !== terminalTarget(next, state))) {
+            throw httpError(409, 'Save and verify the host before assigning a terminal password')
           }
-          state.profiles = state.profiles.map(profile => profile.id === id ? next : profile)
-        })
-      }
-      catch (error) { await runtime.credentials.replace(id, previousSecrets).catch(() => {}); throw error }
+          setTerminalCredential(state, next, body.terminalCredentialId)
+        }
+        state.profiles = state.profiles.map(profile => profile.id === id ? next : profile)
+      })
       return sendJson(res, 200, await profileView(runtime, next))
     }
     if (id !== undefined && method === 'DELETE' && segments.length === 2) {

@@ -595,7 +595,7 @@ export class GistSyncService {
   private async replaceSecrets(previous: SshState, snapshot: PortableSshSnapshot, secrets: Map<string, SshCredentialPayload>): Promise<void> {
     for (const id of uniqueIds(previous.profiles, snapshot.collections.profiles)) {
       const profile = snapshot.collections.profiles.find(item => item.id === id)
-      const value = profile?.credentialId === undefined ? secrets.get(secretKey('ssh-profile', id)) : undefined
+      const value = profile && profileSecrets(profile, secrets.get(secretKey('ssh-profile', id)))
       if (value === undefined) await this.credentials.delete(id)
       else await this.credentials.replace(id, value)
     }
@@ -702,6 +702,15 @@ export function createPortableSnapshot(
   }
 }
 
+function hasInlineProxy(profile: SshProfile): boolean {
+  return profile.proxy.type === 'http' || profile.proxy.type === 'socks5'
+}
+
+function profileSecrets(profile: SshProfile, secrets?: SshCredentialPayload): SshCredentialPayload | undefined {
+  if (!profile.credentialId) return secrets
+  return hasInlineProxy(profile) && secrets?.proxyPassword ? { proxyPassword: secrets.proxyPassword } : undefined
+}
+
 export async function createEncryptedPortableSnapshot(
   state: SshState,
   deviceId: string,
@@ -712,8 +721,9 @@ export async function createEncryptedPortableSnapshot(
 ): Promise<PortableSshSnapshot> {
   const snapshot = createPortableSnapshot(state, deviceId, tombstones, exportedAt)
   const records: Array<{ scope: SecretScope; id: string; updatedAt: number; value: SshCredentialPayload }> = []
-  for (const profile of state.profiles) if (profile.credentialId === undefined) {
-    records.push({ scope: 'ssh-profile', id: profile.id, updatedAt: profile.updatedAt, value: await credentials.read(profile.id) })
+  for (const profile of state.profiles) if (!profile.credentialId || hasInlineProxy(profile)) {
+    const value = profileSecrets(profile, await credentials.read(profile.id))
+    if (value) records.push({ scope: 'ssh-profile', id: profile.id, updatedAt: profile.updatedAt, value })
   }
   for (const profile of state.ftpProfiles) if (profile.credentialId === undefined) {
     records.push({ scope: 'ftp-profile', id: profile.id, updatedAt: profile.updatedAt, value: await credentials.readFtp(profile.id) })
@@ -1040,7 +1050,13 @@ async function decryptSecretRecords(records: EncryptedSecretRecord[], passphrase
 }
 
 export async function decryptPortableSecrets(snapshot: PortableSshSnapshot, passphrase: string): Promise<Record<string, SshCredentialPayload>> {
-  return Object.fromEntries(await decryptSecretRecords(snapshot.secrets, passphrase))
+  const values = await decryptSecretRecords(snapshot.secrets, passphrase)
+  for (const profile of snapshot.collections.profiles) {
+    const key = secretKey('ssh-profile', profile.id)
+    const value = profileSecrets(profile, values.get(key))
+    if (values.has(key)) values.set(key, value ?? {})
+  }
+  return Object.fromEntries(values)
 }
 
 function mergeSecretRecords(left: EncryptedSecretRecord[], right: EncryptedSecretRecord[], snapshot: PortableSshSnapshot): EncryptedSecretRecord[] {
@@ -1057,7 +1073,7 @@ function mergeSecretRecords(left: EncryptedSecretRecord[], right: EncryptedSecre
 }
 
 function secretOwnerExists(record: EncryptedSecretRecord, collections: PortableSshSnapshot['collections']): boolean {
-  if (record.scope === 'ssh-profile') return collections.profiles.some(item => item.id === record.id && item.credentialId === undefined)
+  if (record.scope === 'ssh-profile') return collections.profiles.some(item => item.id === record.id && (!item.credentialId || (hasInlineProxy(item) && record.updatedAt === item.updatedAt)))
   if (record.scope === 'ftp-profile') return collections.ftpProfiles.some(item => item.id === record.id && item.credentialId === undefined)
   if (record.scope === 'vault-entry') return collections.credentialEntries.some(item => item.id === record.id)
   return collections.proxyEntries.some(item => item.id === record.id)

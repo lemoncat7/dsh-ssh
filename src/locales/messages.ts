@@ -2129,8 +2129,8 @@ export const messages = {
     "en": "New SSH connection"
   },
   "profile-editor.credentialsAreNotShownAgainAfterSaving": {
-    "zh": "凭据保存后不会回显",
-    "en": "Credentials are not shown again after saving"
+    "zh": "已保存的密码不会在主机表单中显示",
+    "en": "Saved passwords stay hidden in the host form"
   },
   "profile-editor.connectionInfo": {
     "zh": "连接信息",
@@ -2168,6 +2168,11 @@ export const messages = {
     "zh": "可使用此连接自己的凭据，或引用密钥库中的常用账号。",
     "en": "Use this connection's own credentials, or reference a common account from the key store."
   },
+  "profile-editor.newVaultPassword": { "zh": "新建密钥库条目并引用", "en": "Create and use a vault password" },
+  "profile-editor.newVaultHint": { "zh": "保存主机时将账号和密码存入密钥库，主机直接引用该条目。", "en": "Saving the host creates a vault entry and links this host to it." },
+  "profile-editor.vaultEntryName": { "zh": "条目名称（默认使用主机名）", "en": "Entry name (defaults to host name)" },
+  "profile-editor.vaultEntryDefault": { "zh": "使用主机名称", "en": "Use host name" },
+  "profile-editor.vaultPasswordHint": { "zh": "保存后可在密钥库查看和管理密码。", "en": "View and manage the saved password in the vault." },
   "profile-editor.savedWithThisConnectionOnly": {
     "zh": "此连接独立保存",
     "en": "Saved with this connection only"

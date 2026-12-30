@@ -9,6 +9,7 @@ import ssh2 from 'ssh2'
 import { HostKeyRequiredError, SshConnector } from '../lib/connector.js'
 import { SshCredentialVault } from '../lib/credentials.js'
 import { executeSshCommand } from '../lib/exec.js'
+import { createSshProfile } from '../lib/profile-creation.js'
 import { SshStore } from '../lib/store.js'
 
 test('uses a vault credential without copying it into the SSH profile', async t => {
@@ -156,6 +157,23 @@ test('tests an unsaved SSH profile without persisting credentials', async t => {
   connection.close()
   assert.equal(fixture.store.profile('preview-draft'), undefined)
   assert.deepEqual(await fixture.vault.read('preview-draft'), {})
+})
+
+test('a new vault-backed host connects through its own password-protected SOCKS5 proxy after a password rotation', async t => {
+  const { store, vault, connector } = await createFixture(t)
+  const target = await createServer(t, { username: 'tester', password: 'rotated', label: 'vault-proxy' })
+  const proxy = await createSocksProxy(t, { username: 'proxy-user', password: 'proxy-password' })
+  const draft = profile('vault-proxy', target.port, {
+    proxy: { type: 'socks5', host: '127.0.0.1', port: proxy.port, username: 'proxy-user' },
+  })
+  const saved = await createSshProfile(store, vault, draft, { password: 'initial', proxyPassword: 'proxy-password' }, { saveToVault: true })
+  assert.deepEqual(await vault.read(saved.id), { proxyPassword: 'proxy-password' })
+  assert.deepEqual(await vault.readEntry(saved.credentialId), { password: 'initial' })
+  await vault.replaceEntry(saved.credentialId, { password: 'rotated' })
+  await pin(store, connector, saved.id)
+  const result = await executeSshCommand(connector, saved.id, 'hostname', 5000, 1000)
+  assert.equal(result.exitCode, 0)
+  assert.match(result.stdout, /^vault-proxy:/)
 })
 
 test('reuses a saved SOCKS5 proxy and keeps its password outside SSH profiles', async t => {

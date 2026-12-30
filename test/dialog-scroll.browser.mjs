@@ -55,7 +55,8 @@ const workspaces=Array.from({length:24},(_,i)=>({workspaceId:'project'+i,name:'�
 const endpoints=Array.from({length:24},(_,i)=>({id:'ftp'+i,name:'文件主机 '+i,address:'admin@192.0.2.8:21',kind:'ftp',protocol:'ftps-explicit'}));
 const noop=()=>{};const access={value:{fileEndpointIds:[],filePermission:'browse',requireFileApproval:true},setFileEndpoints:noop,setFilePermission:noop,setRequireFileApproval:noop};
 window.calls=[];window.fetch=async(url,init={})=>{
-  const p=String(url);window.calls.push({url:p,method:init.method||'GET',preset:init.body && JSON.parse(init.body).terminalCredentialId});let json=[];
+  const p=String(url),body=init.body?JSON.parse(init.body):{};
+  window.calls.push({url:p,method:init.method||'GET',preset:body.terminalCredentialId,saveToVault:body.saveToVault,vaultName:body.vaultName,credentialId:body.profile?.credentialId});let json=[];
   if(p.endsWith('/profiles'))json=init.method?profile:profiles;
   else if(p.endsWith('/commands'))json=document.querySelector('.dsh-ssh-command-picker')?commands:commands.slice(0,1);
   else if(p.includes('/file-transfer/directory'))json={path:'/',parent:null,entries:[file]};
@@ -268,6 +269,10 @@ function App(){const[mode,setMode]=useState('none');window.show=setMode;const cl
     await page.evaluate(()=>window.show('host-new'))
     await page.locator('.dsh-ssh-form-grid input[required]').first().fill('浏览器回归')
     await page.getByPlaceholder('server.example.com').fill('192.0.2.99')
+    const source=page.locator('select:has(option[value="__new-vault-password__"])')
+    assert.equal(await source.inputValue(),'')
+    await source.selectOption({label:await page.evaluate(()=>window.translate('profile-editor.newVaultPassword'))})
+    await page.getByPlaceholder('浏览器回归',{exact:true}).fill('测试密钥库')
     await page.locator('input[autocomplete=username]').fill('fixture')
     await page.locator('input[type=password]').fill('synthetic-test-only')
     await (await byLabel('ftp-profile-editor.saveConnection')).click()
@@ -276,6 +281,9 @@ function App(){const[mode,setMode]=useState('none');window.show=setMode;const cl
     assert.equal(writes.length,1,'only explicit Save writes')
     assert.ok(writes[0].url.endsWith('/profiles') && writes[0].method==='POST')
     assert.equal(writes[0].preset,undefined)
+    assert.equal(writes[0].saveToVault,true)
+    assert.equal(writes[0].vaultName,'测试密钥库')
+    assert.equal(writes[0].credentialId,undefined)
     await page.evaluate(()=>window.calls=[])
     await page.evaluate(()=>{window.saved=false;window.show('host-edit')})
     await page.getByLabel(await page.evaluate(()=>window.translate('profile-editor.terminalPassword'))).selectOption('vault')

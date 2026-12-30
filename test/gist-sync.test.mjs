@@ -582,3 +582,17 @@ test('forward snapshots validate owners and duplicate IDs and never accept remot
   const deleted=structuredClone(snapshot);deleted.collections.profiles=[];deleted.tombstones.profiles.host=2
   const merged=mergePortableSnapshots(snapshot,deleted,'test-device',3);assert.deepEqual(merged.collections.forwardRules,[]);assert.equal(merged.tombstones.forwardRules.f,3)
 })
+
+test('a shared SSH login exports only the independent inline proxy secret on the host',async t=>{
+  const {store,credentials}=await createFixture(t)
+  await seedPortableConfiguration(store,credentials)
+  const state=store.snapshot()
+  const host=state.profiles[0]
+  host.proxy={type:'socks5',host:'proxy.example.test',port:1080,username:'test'}
+  await credentials.replace(host.id,{proxyPassword:'inline',password:'stale-login'})
+  const encrypted=await createEncryptedPortableSnapshot(state,'device-inline',emptyTombstones(),credentials,'123456',100)
+  const snapshot=parsePortableSnapshot(JSON.stringify(encrypted))
+  const decoded=await decryptPortableSecrets(snapshot,'123456')
+  assert.deepEqual(decoded['ssh-profile:host-one'],{proxyPassword:'inline'})
+  assert.deepEqual(decoded['vault-entry:credential-password'],{password:'vault-password'})
+})

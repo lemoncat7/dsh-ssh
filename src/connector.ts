@@ -45,7 +45,7 @@ export class SshConnector {
 
   async connectDraft(profile: SshProfile, secrets: SshCredentialPayload, signal?: AbortSignal): Promise<ManagedSshConnection> {
     profile = connectionProfile(profile, this.store.settings())
-    const identity = profile.credentialId === undefined ? { profile, secrets } : await this.resolveIdentity(profile)
+    const identity = profile.credentialId === undefined ? { profile, secrets } : await this.resolveIdentity(profile, secrets)
     return this.connectResolved(identity.profile, identity.secrets, new Set([profile.id]), signal)
   }
 
@@ -135,14 +135,18 @@ export class SshConnector {
     }
   }
 
-  private async resolveIdentity(profile: SshProfile): Promise<{ profile: SshProfile; secrets: Awaited<ReturnType<SshCredentialVault['read']>> }> {
+  private async resolveIdentity(profile: SshProfile, draftSecrets?: SshCredentialPayload): Promise<{ profile: SshProfile; secrets: Awaited<ReturnType<SshCredentialVault['read']>> }> {
     profile = connectionProfile(profile, this.store.settings())
     if (profile.credentialId === undefined) return { profile, secrets: await this.credentials.read(profile.id) }
     const entry = this.store.credentialEntry(profile.credentialId)
     if (entry === undefined) throw new Error(`SSH credential entry ${profile.credentialId} was not found`)
+    const { proxyPassword: _ignored, ...login } = await this.credentials.readEntry(entry.id)
+    // An inline proxy belongs to this host, never to a shared SSH login.
+    const proxyPassword = profile.proxy.type === 'http' || profile.proxy.type === 'socks5'
+      ? (draftSecrets ?? await this.credentials.read(profile.id)).proxyPassword : undefined
     return {
       profile: { ...profile, username: entry.username, authType: entry.authType },
-      secrets: await this.credentials.readEntry(entry.id),
+      secrets: { ...login, ...(proxyPassword ? { proxyPassword } : {}) },
     }
   }
 }

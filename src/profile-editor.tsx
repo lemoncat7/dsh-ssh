@@ -52,6 +52,8 @@ export function ProfileDeleteDialog({ profile, dependents, onClose, onDeleted }:
   </Dialog>
 }
 
+const NEW_VAULT_PASSWORD = '__new-vault-password__'
+
 export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, proxyEntries, onClose, onSaved }: { profile?: ProfileView | undefined; profiles: ProfileView[]; groups?: string[]; vaultEntries: VaultEntryView[]; proxyEntries: ProxyEntryView[]; onClose(): void; onSaved(): void }): JSX.Element {
   const sshLocale = useSshLocale()
   const [form, setForm] = useState(() => ({
@@ -66,6 +68,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     username: profile?.username ?? '',
     authType: profile?.authType ?? 'password',
     credentialId: profile?.credentialId ?? '',
+    vaultName: '',
     proxyType: profile?.proxy.type ?? 'none',
     proxyEntryId: profile?.proxy.type === 'saved' ? profile.proxy.proxyId : '',
     proxyHost: profile?.proxy.type === 'http' || profile?.proxy.type === 'socks5' ? profile.proxy.host : '',
@@ -100,7 +103,11 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
       setPendingFingerprint(undefined)
     },
   })
+  const saveToVault = form.credentialId === NEW_VAULT_PASSWORD
   const selectedCredential = vaultEntries.find(entry => entry.id === form.credentialId)
+  const missingCredential = !!form.credentialId && !saveToVault && !selectedCredential
+  const hasPassword = profile?.credential.source === 'profile' && profile.authType === 'password'
+    && profile.username === form.username && profile.credential.fields.includes('password')
   const sameVerifiedHost = !!profile?.hostFingerprint && profile.hostFingerprint === form.hostFingerprint
     && profile.host === form.host && profile.port === Number(form.port) && profile.username === (selectedCredential?.username ?? form.username)
   const terminalOptions = vaultEntries.filter(entry => entry.authType === 'password' && !entry.usedForLogin
@@ -113,6 +120,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     ? duplicateProfile === undefined ? endpointError : t("profile-editor.thisAddressAndPortAreAlreadyUsedByChange", [duplicateProfile.name])
     : undefined
   const buildPayload = (hostFingerprint = form.hostFingerprint) => {
+    if (missingCredential) throw Error(t('client.missingCredentials'))
     const proxy = form.proxyType === 'none' ? { type: 'none' }
       : form.proxyType === 'saved' ? { type: 'saved', proxyId: form.proxyEntryId }
         : form.proxyType === 'jump' ? { type: 'jump', profileIds: form.jumpProfileIds }
@@ -127,7 +135,7 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
         port: Number(form.port),
         username: selectedCredential?.username ?? form.username,
         authType: selectedCredential?.authType ?? form.authType,
-        ...(form.credentialId ? { credentialId: form.credentialId } : {}),
+        ...(selectedCredential ? { credentialId: selectedCredential.id } : {}),
         ...(hostFingerprint ? { hostFingerprint } : {}),
         proxy,
         keepAliveIntervalMs: profile?.keepAliveIntervalMs ?? 15000,
@@ -136,7 +144,11 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
         terminalType: profile?.terminalType ?? 'xterm-256color',
         tags: form.tags.split(',').map(item => item.trim()).filter(Boolean),
       },
-      secrets: { password: form.password, privateKey: form.privateKey, passphrase: form.passphrase, proxyPassword: form.proxyPassword },
+      secrets: {
+        ...(!selectedCredential && form.authType === 'password' ? { password: form.password } : {}),
+        ...(!selectedCredential && form.authType === 'private-key' ? { privateKey: form.privateKey, passphrase: form.passphrase } : {}),
+        proxyPassword: form.proxyPassword,
+      },
     }
   }
 
@@ -172,7 +184,10 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
     setSaving(true)
     setError(undefined)
     try {
-      const payload = buildPayload()
+      const payload = {
+        ...buildPayload(),
+        ...(saveToVault ? { saveToVault: true, vaultName: form.vaultName.trim() || form.name.trim() } : {}),
+      }
       const changed = profile && terminalCredentialId !== (profile.terminalCredentialId ?? '')
       await api(profile === undefined ? '/profiles' : `/profiles/${profile.id}`, {
         method: profile === undefined ? 'POST' : 'PUT',
@@ -201,10 +216,27 @@ export function ProfileEditor({ profile, profiles, groups = [], vaultEntries, pr
       </div></div>
       <details className="dsh-ssh-form-section"><summary>{t('sftp-client.pathMappings')}</summary><Field label={t('sftp-client.pathMappings')} hint={t('sftp-client.pathMappingsHint')}><textarea rows={3} spellCheck={false} placeholder="/home/user => /home" {...field('sftpMappings')} /></Field></details>
       <div className="dsh-ssh-form-section"><div className="dsh-ssh-form-section-heading"><strong>{t("ftp-profile-editor.authentication")}</strong><small>{t("profile-editor.chooseSharedCredentialsOrSaveSeparately")}</small></div>
-        <Field label={t("ftp-profile-editor.credentialSource")} hint={t("profile-editor.useThisConnectionSOwnCredentialsOrReferenceA")}><select {...field('credentialId')}><option value="">{t("profile-editor.savedWithThisConnectionOnly")}</option>{vaultEntries.map(entry => <option value={entry.id} key={entry.id}>{entry.name} · {entry.username}</option>)}</select></Field>
-        {selectedCredential ? <div className="dsh-ssh-credential-reference"><span><IconUserOutline16 size={16} /></span><span><strong>{selectedCredential.name}</strong><small>{selectedCredential.username} · {selectedCredential.authType === 'password' ? t("client.password") : t("client.privateKey")}</small></span><em>{selectedCredential.credential.configured ? t("profile-editor.ready") : t("client.missingCredentials")}</em></div> : <>
-          <div className="dsh-ssh-form-grid"><Field label={t("client.username")}><input required autoComplete="username" {...field('username')} /></Field><Field label={t("client.authMethod")}><select {...field('authType')}><option value="password">{t("client.password")}</option><option value="private-key">{t("client.privateKey")}</option><option value="agent">SSH Agent</option></select></Field></div>
-          {form.authType === 'password' && <Field label={t("client.password")} hint={profile?.credential.source === 'profile' && profile.credential.fields.includes('password') ? t("client.savedLeaveBlankToKeepUnchanged") : t("profile-editor.cannotBeReadBackAfterSaving")}><input required={profile === undefined} type="password" autoComplete="new-password" placeholder={profile?.credential.source === 'profile' && profile.credential.fields.includes('password') ? '••••••••' : ''} {...field('password')} /></Field>}
+        <Field label={t("ftp-profile-editor.credentialSource")} hint={saveToVault ? t('profile-editor.newVaultHint') : t("profile-editor.useThisConnectionSOwnCredentialsOrReferenceA")}>
+          <select {...field('credentialId')} onChange={event => {
+            const credentialId = event.target.value
+            setForm(current => ({ ...current, credentialId, authType: credentialId === NEW_VAULT_PASSWORD ? 'password' : current.authType }))
+            setTestState(undefined)
+            setPendingFingerprint(undefined)
+          }}>
+            <option value="">{t("profile-editor.savedWithThisConnectionOnly")}</option>
+            <option value={NEW_VAULT_PASSWORD}>{t('profile-editor.newVaultPassword')}</option>
+            {missingCredential && <option disabled value={form.credentialId}>{t('client.missingCredentials')}</option>}
+            {vaultEntries.map(entry => <option value={entry.id} key={entry.id}>{entry.name} · {entry.username}</option>)}
+          </select>
+        </Field>
+        {missingCredential ? null : selectedCredential ? <div className="dsh-ssh-credential-reference"><span><IconUserOutline16 size={16} /></span><span><strong>{selectedCredential.name}</strong><small>{selectedCredential.username} · {selectedCredential.authType === 'password' ? t("client.password") : t("client.privateKey")}</small></span><em>{selectedCredential.credential.configured ? t("profile-editor.ready") : t("client.missingCredentials")}</em></div> : <>
+          <div className="dsh-ssh-form-grid">
+            <Field label={t("client.username")}><input required autoComplete="username" {...field('username')} /></Field>
+            {saveToVault
+              ? <Field label={t('profile-editor.vaultEntryName')}><input maxLength={80} placeholder={form.name.trim() || t('profile-editor.vaultEntryDefault')} {...field('vaultName')} /></Field>
+              : <Field label={t("client.authMethod")}><select {...field('authType')}><option value="password">{t("client.password")}</option><option value="private-key">{t("client.privateKey")}</option><option value="agent">SSH Agent</option></select></Field>}
+          </div>
+          {form.authType === 'password' && <Field label={t("client.password")} hint={hasPassword ? t("client.savedLeaveBlankToKeepUnchanged") : saveToVault ? t('profile-editor.vaultPasswordHint') : t("profile-editor.cannotBeReadBackAfterSaving")}><input required={!hasPassword} type="password" autoComplete="new-password" placeholder={hasPassword ? '••••••••' : ''} {...field('password')} /></Field>}
           {form.authType === 'private-key' && <><Field label={t("client.privateKey")} hint={profile?.credential.source === 'profile' && profile.credential.fields.includes('privateKey') ? t("client.savedLeaveBlankToKeepUnchanged") : t("profile-editor.pasteOpensshPemPrivateKey")}><textarea required={profile === undefined} rows={5} spellCheck={false} {...field('privateKey')} /></Field><Field label={t("client.keyPassphrase")}><input type="password" autoComplete="new-password" {...field('passphrase')} /></Field></>}
         </>}
         {profile && <Field label={t('profile-editor.terminalPassword')} hint={sameVerifiedHost ? t('profile-editor.terminalPasswordHint') : t('profile-editor.terminalPasswordVerify')}>
