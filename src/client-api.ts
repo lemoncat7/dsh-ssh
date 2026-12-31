@@ -57,12 +57,7 @@ export interface FtpProfileView {
   credential: CredentialView
 }
 export type FileEndpointView = import('./remote-files.js').RemoteEndpointView
-export interface TransferJobView {
-  id: string; ownerId: string; state: 'queued' | 'scanning' | 'transferring' | 'completed' | 'failed' | 'cancelled'
-  request: { sourceEndpointId: string; sourcePaths: string[]; destinationEndpointId: string; destinationDirectory: string; conflictPolicy: 'fail' | 'skip' | 'overwrite' | 'rename' }
-  totalFiles: number; completedFiles: number; skippedFiles: number; totalBytes: number; transferredBytes: number
-  currentPath?: string; error?: string; createdAt: number; startedAt?: number; completedAt?: number
-}
+export type TransferJobView = import('./file-transfer-manager.js').TransferJobView
 export interface RemoteProjectView { id: string; profileId: string; name: string; path: string; createdAt: number; updatedAt: number }
 export interface SettingsView { allowPublicBind: boolean; defaultCommandTimeoutMs: number; defaultConnectTimeoutMs?: number; reuseTerminalConnections?: boolean; maxOutputChars: number; githubProxy?: string }
 export interface GistSyncView {

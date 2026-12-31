@@ -393,8 +393,9 @@ function TransferQueue({ jobs, endpoints, cancellingJobs, onCancel, onDismiss, o
       if (item.kind === 'browser') return <BrowserTransferTask key={'browser-' + item.job.id} job={item.job} />
       const job = item.job
       const cancelling = cancellingJobs.has(job.id) && !isFinished(job.state)
-      const progress = job.totalBytes > 0 ? Math.min(100, job.transferredBytes / job.totalBytes * 100) : job.state === 'completed' ? 100 : 0
-      return <article key={job.id}><span className={`dsh-ssh-transfer-state is-${job.state}`} aria-hidden="true" /><span className="dsh-ssh-transfer-job-copy"><strong>{remoteLabel(job.request.sourcePaths)} <i>→</i> {endpointName(endpoints, job.request.destinationEndpointId)}</strong><small>{cancelling ? t('browser-transfer.cancelling') : job.error ?? jobLabel(job, progress)}</small><span className="dsh-ssh-transfer-job-time">{jobTimeLabel(job)}</span><span className="dsh-ssh-transfer-progress"><i style={{ transform: `scaleX(${progress / 100})` }} /></span></span><span className="dsh-ssh-transfer-job-actions">{!isFinished(job.state) ? <button type="button" className="dsh-ssh-icon-button" disabled={cancelling} aria-label={cancelling ? t('browser-transfer.cancelling') : t("file-transfer-workspace.cancelTransfer")} onClick={() => { void onCancel(job.id) }}><IconCloseOutline16 size={15} /></button> : <>{isTransferConflict(job) && <button type="button" className="dsh-ssh-job-resolve" onClick={() => onConflict(job)}>{t("file-transfer-workspace.handle")}</button>}<button type="button" className="dsh-ssh-icon-button" aria-label={t('browser-transfer.closeRecord')} onClick={() => { void onDismiss(job.id) }}><IconCloseOutline16 size={15} /></button></>}</span></article>
+      const progress = job.state === 'completed' ? 100 : job.totalBytes > 0 ? Math.min(99, job.transferredBytes / job.totalBytes * 100) : 0
+      const status = cancelling ? t('browser-transfer.cancelling') : jobLabel(job, progress)
+      return <article key={job.id}><span className={`dsh-ssh-transfer-state is-${job.state}`} aria-hidden="true" /><span className="dsh-ssh-transfer-job-copy"><strong>{remoteLabel(job.request.sourcePaths)} <i>→</i> {endpointName(endpoints, job.request.destinationEndpointId)}</strong><small title={job.error ?? status}>{status}</small><span className="dsh-ssh-transfer-job-time">{jobTimeLabel(job)}</span><span className="dsh-ssh-transfer-progress"><i style={{ transform: `scaleX(${progress / 100})` }} /></span></span><span className="dsh-ssh-transfer-job-actions">{!isFinished(job.state) ? <button type="button" className="dsh-ssh-icon-button" disabled={cancelling} aria-label={cancelling ? t('browser-transfer.cancelling') : t("file-transfer-workspace.cancelTransfer")} onClick={() => { void onCancel(job.id) }}><IconCloseOutline16 size={15} /></button> : <>{isTransferConflict(job) && <button type="button" className="dsh-ssh-job-resolve" onClick={() => onConflict(job)}>{t("file-transfer-workspace.handle")}</button>}<button type="button" className="dsh-ssh-icon-button" aria-label={t('browser-transfer.closeRecord')} onClick={() => { void onDismiss(job.id) }}><IconCloseOutline16 size={15} /></button></>}</span></article>
     })}
   </TransferTaskList>
 }
@@ -521,7 +522,23 @@ function canDropIntoPane(source: TransferDragSource | undefined, pane: PaneState
 function isFinished(state: TransferJobView['state']): boolean { return state === 'completed' || state === 'failed' || state === 'cancelled' }
 function isTransferConflict(job: TransferJobView): boolean { return job.state === 'failed' && job.error?.includes('destination already contains') === true }
 function formatBytes(value: number): string { if (value < 1024) return `${value} B`; if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KB`; if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MB`; return `${(value / 1024 ** 3).toFixed(2)} GB` }
-function jobLabel(job: TransferJobView, progress: number): string { if (job.state === 'queued') return t("file-transfer-workspace.waitingToTransfer"); if (job.state === 'scanning') return t("file-transfer-workspace.scanningDirectories"); if (job.state === 'transferring') { const seconds = Math.max(1, (Date.now() - (job.startedAt ?? Date.now())) / 1000); const speed = job.transferredBytes / seconds; const remaining = speed > 0 ? Math.max(0, (job.totalBytes - job.transferredBytes) / speed) : 0; return `${progress.toFixed(0)}% · ${formatBytes(speed)}/s${remaining > 1 ? t("file-transfer-workspace.expirySuffix", [formatDuration(remaining)]) : ''}` } if (job.state === 'completed') return t("file-transfer-workspace.completedFiles", [job.completedFiles, job.skippedFiles ? t("file-transfer-workspace.skipped", [job.skippedFiles]) : '']); if (job.state === 'cancelled') return t("file-transfer-workspace.cancelled"); return t("file-transfer-workspace.transferFailed") }
+function jobLabel(job: TransferJobView, progress: number): string {
+  if (job.errorCode === 'FTP_CONFIRMATION_TIMEOUT') return t("file-transfer-workspace.unconfirmed")
+  if (job.error) return job.error
+  if (job.state === 'queued') return t("file-transfer-workspace.waitingToTransfer")
+  if (job.state === 'scanning') return t("file-transfer-workspace.scanningDirectories")
+  if (job.state === 'transferring') {
+    if (job.confirmationRemainingMs !== undefined) return t("file-transfer-workspace.confirming", [Math.ceil(job.confirmationRemainingMs / 1000)])
+    if (job.finalizing || (job.totalBytes > 0 && job.transferredBytes >= job.totalBytes)) return t("file-transfer-workspace.finalizing")
+    const seconds = Math.max(1, (Date.now() - (job.startedAt ?? Date.now())) / 1000)
+    const speed = job.transferredBytes / seconds
+    const remaining = speed > 0 ? Math.max(0, (job.totalBytes - job.transferredBytes) / speed) : 0
+    return `${progress.toFixed(0)}% · ${formatBytes(speed)}/s${remaining > 1 ? t("file-transfer-workspace.expirySuffix", [formatDuration(remaining)]) : ''}`
+  }
+  if (job.state === 'completed') return t("file-transfer-workspace.completedFiles", [job.completedFiles, job.skippedFiles ? t("file-transfer-workspace.skipped", [job.skippedFiles]) : ''])
+  if (job.state === 'cancelled') return t("file-transfer-workspace.cancelled")
+  return t("file-transfer-workspace.transferFailed")
+}
 function jobTimeLabel(job: TransferJobView): string {
   if (job.startedAt === undefined) return t("file-transfer-workspace.created", [formatClock(job.createdAt)])
   const end = job.completedAt ?? Date.now()

@@ -12,6 +12,8 @@ import { SshStore } from './store.js'
 import { queryFtpChecksums, type FileChecksumInfo, type FileChecksums } from './ftp-checksums.js'
 import { FtpListingClient } from './ftp-listing-client.js'
 
+const FTP_FINAL_REPLY_TIMEOUT_MS = 20_000
+
 export class FtpFileSystemAdapter implements RemoteFileSystemAdapter {
   readonly kind = 'ftp' as const
   constructor(private readonly store: SshStore, private readonly credentials: SshCredentialVault, private readonly dialer: NetworkDialer) {}
@@ -48,6 +50,7 @@ export async function connectFtpProfile(profile: FtpProfile, password: string, d
 }
 
 class FtpFileSystemSession implements RemoteFileSystemSession {
+  confirmationDeadline: number | undefined
   private closed = false
   private operationSignal: AbortSignal | undefined
   private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: FtpListingClient, dialer: NetworkDialer) {
@@ -79,6 +82,9 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
         client.ftp.socket = await secureControlSocket(raw, tlsOptions, profile.connectTimeoutMs, signal)
       }
       if (profile.protocol !== 'ftp') client.ftp.tlsOptions = tlsOptions
+      // The control connection is otherwise idle throughout a large transfer.
+      // TCP probes cannot be mistaken for a successful FTP reply like a NOOP can.
+      raw.setKeepAlive(true, 10_000)
       await client.login(profile.authMode === 'anonymous' ? 'anonymous' : profile.username, profile.authMode === 'anonymous' ? 'anonymous@' : password)
       await client.useDefaultSettings()
       if (profile.initialPath !== '/') await client.cd(profile.initialPath)
@@ -121,7 +127,7 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
   }
 
   async download(value: string, destination: Writable, signal?: AbortSignal): Promise<void> {
-    await this.run(() => this.client.downloadTo(destination, value), signal)
+    await this.transfer(() => this.client.downloadTo(destination, value), signal)
   }
 
   async upload(value: string, source: Readable, overwrite: boolean, signal?: AbortSignal, options?: UploadOptions): Promise<void> {
@@ -129,9 +135,36 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
       try { await this.stat(value, signal); throw Object.assign(new Error('A file with this name already exists'), { status: 409 }) }
       catch (error) { if ((error as { status?: number }).status !== 404) throw error }
     }
-    if (options?.onProgress) this.client.trackProgress(info => options.onProgress?.(info.bytes))
-    try { await this.run(() => this.client.uploadFrom(source, value), signal) }
-    finally { if (options?.onProgress) this.client.trackProgress() }
+    await this.transfer(() => this.client.uploadFrom(source, value), signal, options?.onProgress)
+  }
+
+  private async transfer(operation: () => Promise<FTPResponse>, signal?: AbortSignal, onProgress?: UploadOptions['onProgress']): Promise<void> {
+    const { ftp } = this.client
+    let deadlineTimer: NodeJS.Timeout | undefined
+    this.client.trackProgress(info => {
+      onProgress?.(info.bytes)
+      const data = ftp.dataSocket
+      if (!data || !(info.type === 'upload' ? data.writableFinished : data.readableEnded)) return
+      // basic-ftp 6.2.1 restores the control timeout immediately AFTER its last
+      // progress callback. A pending 226 keeps the same data socket attached.
+      // Early replies, errors and cancellation detach it before this microtask.
+      queueMicrotask(() => {
+        if (ftp.closed || ftp.dataSocket !== data || !ftp.socket.timeout || deadlineTimer) return
+        // Bound the entire wait, even if the server keeps sending preliminary replies.
+        const timeout = Math.max(ftp.timeout, FTP_FINAL_REPLY_TIMEOUT_MS)
+        this.confirmationDeadline = Date.now() + timeout
+        ftp.socket.setTimeout(0)
+        deadlineTimer = setTimeout(() => {
+          ftp.closeWithError(Object.assign(new Error('FTP final reply timed out after data transfer. Verify the destination before retrying.'), { code: 'FTP_CONFIRMATION_TIMEOUT' }))
+        }, timeout)
+      })
+    })
+    try { await this.run(operation, signal) }
+    finally {
+      clearTimeout(deadlineTimer)
+      this.confirmationDeadline = undefined
+      this.client.trackProgress()
+    }
   }
 
   async createDirectory(value: string, signal?: AbortSignal): Promise<void> {

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { createServer } from 'node:http'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { createFtpServer } from './fixtures/ftp-server.mjs'
+import { FileTransferManager } from '../lib/file-transfer-manager.js'
 import { NetworkDialer } from '../lib/network-dialer.js'
 import test from 'node:test'
 import { connectFtpProfile, FtpFileSystemAdapter } from '../lib/ftp-adapter.js'
@@ -335,6 +336,112 @@ test('partially recognized LIST and contradictory empty MLSD never become a fals
 })
 
 const directDialer = { connect: (host, port, _route, timeout, signal) => connectSocket(host, port, timeout, signal) }
+
+test('FTP keeps an early 226 but still waits for the data channel to finish', { timeout: 6000 }, async t => {
+  const server = await createFtpServer({ transfer(_verb, control, data) {
+    control.write('150 Ready\r\n226 Complete\r\n')
+    setTimeout(() => data.end('test'), 100)
+  } })
+  t.after(server.close)
+  const session = await openListingSession(server.port)
+  t.after(() => session.close())
+  let received = ''
+  await session.download('/file.bin', new Writable({ write(chunk, _encoding, done) { received += chunk; done() } }), t.signal)
+  assert.equal(received, 'test')
+  assert.equal(session.confirmationDeadline, undefined)
+  assert.equal((await session.list('/docs')).entries[0].name, 'readme.md')
+})
+
+test('FTP does not extend the initial STOR timeout before data starts', { timeout: 6000 }, async t => {
+  const server = await createFtpServer({ transfer() {} })
+  t.after(server.close)
+  const session = await connectFtpProfile({ ...listingProfile(server.port), connectTimeoutMs: 300 }, 'secret', directDialer)
+  t.after(() => session.close())
+  await assert.rejects(session.upload('/file.bin', Readable.from(['test']), true, t.signal), /Timeout \(control socket\)/)
+  assert.equal(session.confirmationDeadline, undefined)
+})
+
+for (const outcome of ['timeout', 'rejected', 'cancelled', 'completed']) {
+  test(`FTP remote copy after receiving the entire file: ${outcome}`, { timeout: 6000 }, async t => {
+    const received = Promise.withResolvers()
+    const server = await createFtpServer({ transfer(verb, control, data) {
+      assert.equal(verb, 'STOR')
+      if (outcome === 'timeout') t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+      control.write('150 Ready\r\n')
+      let bytes = 0
+      data.on('data', chunk => { bytes += chunk.length })
+      data.once('end', () => received.resolve({ bytes, control }))
+    } })
+    t.after(server.close)
+    const manager = new FileTransferManager({
+      connect: (id, signal) => id === 'ftp:dest' ? connectFtpProfile(listingProfile(server.port), 'secret', directDialer, signal) : {
+        endpoint: { kind: 'sftp' },
+        async stat(path) { return { kind: 'file', name: 'file.bin', size: 4, path } },
+        async download(_path, stream) { stream.end('data') },
+        close() {},
+      },
+    })
+    t.after(() => manager.closeAll())
+    const finished = Promise.withResolvers()
+    manager.subscribe(job => { if (job.completedAt) finished.resolve(job) })
+    const { id } = manager.start('test', {
+      sourceEndpointId: 'sftp:src', sourcePaths: ['/file.bin'], destinationEndpointId: 'ftp:dest', destinationDirectory: '/', conflictPolicy: 'fail',
+    })
+    const { bytes, control } = await received.promise
+    assert.equal(bytes, 4)
+    const pending = manager.get(id)
+    assert.equal(pending.state, 'transferring')
+    assert.equal(pending.finalizing, true)
+    assert.equal(pending.completedFiles, 0)
+    assert.ok(pending.confirmationRemainingMs > 0 && pending.confirmationRemainingMs <= 20_000)
+    if (outcome === 'timeout') {
+      t.mock.timers.tick(19_000)
+      assert.equal(manager.list()[0].confirmationRemainingMs, 1000)
+      t.mock.timers.tick(1000)
+    } else if (outcome === 'cancelled') await manager.cancelAndWait(id)
+    else control.write(outcome === 'rejected' ? '552 Quota exceeded\r\n' : '226 Saved\r\n')
+    const result = await finished.promise
+    assert.equal(result.state, ['timeout', 'rejected'].includes(outcome) ? 'failed' : outcome)
+    assert.equal(result.completedFiles, outcome === 'completed' ? 1 : 0)
+    assert.equal(result.errorCode, outcome === 'timeout' ? 'FTP_CONFIRMATION_TIMEOUT' : undefined)
+    if (outcome === 'rejected') assert.match(result.error, /552/)
+    assert.equal(manager.get(id).confirmationRemainingMs, undefined)
+    assert.equal(result.finalizing, undefined)
+    assert.equal(server.commands.filter(command => command.startsWith('STOR')).length, 1)
+  })
+}
+
+for (const direction of ['STOR', 'RETR']) {
+  test(`FTP ${direction} waits for a delayed final reply after all bytes arrive without retrying`, { timeout: 6000 }, async t => {
+    const payload = Buffer.alloc(4 * 1024 * 1024, 35)
+    let bytes = 0, progress = 0, confirmed = false
+    const server = await createFtpServer({ transfer(verb, control, data) {
+      assert.equal(verb, direction)
+      control.write('150 Transfer starting\r\n')
+      const reply = () => setTimeout(() => {
+        confirmed = true
+        if (!control.destroyed) control.write('226 Transfer complete\r\n')
+      }, 600)
+      if (verb === 'STOR') {
+        data.on('data', chunk => { bytes += chunk.length })
+        data.once('end', reply)
+      } else data.end(payload, reply)
+    } })
+    t.after(server.close)
+    const session = await connectFtpProfile({ ...listingProfile(server.port), connectTimeoutMs: 300 }, 'secret', directDialer)
+    t.after(() => session.close())
+    if (direction === 'STOR') {
+      await session.upload('/large.bin', Readable.from([payload]), true, t.signal, { concurrency: 1, onProgress: n => { progress = n } })
+      assert.equal(progress, payload.length)
+    } else {
+      await session.download('/large.bin', new Writable({ write(chunk, _encoding, done) { bytes += chunk.length; done() } }), t.signal)
+    }
+    assert.equal(bytes, payload.length)
+    assert.equal(confirmed, true)
+    assert.equal(server.commands.filter(command => command.startsWith(direction)).length, 1)
+    assert.equal((await session.list('/docs')).entries[0].name, 'readme.md')
+  })
+}
 
 function listingProfile(port, proxy = { type: 'none' }) {
   return {

@@ -14,7 +14,7 @@ const { chromium } = await import(process.env.DSH_PLAYWRIGHT_MODULE ?? 'playwrig
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-transfer-cancel-browser-'))
 let browser, server, watchdog, manager
-const endpoints = ['source', 'dest'].map(id => ({ id: 'sftp:' + id, kind: 'sftp', protocol: 'sftp', name: id, address: 'test', initialPath: '/target' }))
+const endpoints = [['source', 'sftp'], ['dest', 'ftp']].map(([id, kind]) => ({ id: kind + ':' + id, kind, protocol: kind, name: id, address: 'test', initialPath: '/target' }))
 const stats = { downloads: 0, downloadAborts: 0, uploads: 0, uploadAborts: 0, removedStaging: 0, commits: 0 }
 let holdUpload = true, conflict = false, delayList = false, delayedList, failCancel = false
 const files = {
@@ -25,7 +25,7 @@ const files = {
       endpoint: files.endpoint(id),
       async stat(value) {
         if (value === '/target') return { name: 'target', path: value, kind: 'directory', size: 0, modifiedAt: 0 }
-        if (id === 'sftp:dest') {
+        if (id === 'ftp:dest') {
           if (conflict) return { name: 'file.bin', path: value, kind: 'file', size: 4, modifiedAt: 0 }
           throw Object.assign(Error('missing'), { status: 404 })
         }
@@ -42,7 +42,10 @@ const files = {
       async upload(_value, input, _overwrite, signal) {
         stats.uploads++
         for await (const _chunk of input) {}
-        if (id === 'sftp:dest') return new Promise(() => {}) // Lost protocol acknowledgement, like the reported task.
+        if (id === 'ftp:dest') {
+          this.confirmationDeadline = Date.now() + 20_000
+          return new Promise(() => {}) // Lost protocol acknowledgement, like the reported task.
+        }
         if (holdUpload) await new Promise((_, reject) => {
           const abort = () => { stats.uploadAborts++; reject(signal.reason) }
           signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort()
@@ -54,7 +57,7 @@ const files = {
     }
   },
 }
-const request = { sourceEndpointId: 'sftp:source', sourcePaths: ['/file.bin'], destinationEndpointId: 'sftp:dest', destinationDirectory: '/target', conflictPolicy: 'fail' }
+const request = { sourceEndpointId: 'sftp:source', sourcePaths: ['/file.bin'], destinationEndpointId: 'ftp:dest', destinationDirectory: '/target', conflictPolicy: 'fail' }
 async function until(check) {
   for (let i = 0; i < 200; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)) }
   assert.fail('browser test condition did not settle')
@@ -164,6 +167,9 @@ try {
     await until(() => manager.get(job.id).state === 'transferring')
     const page = await pageFor('workspace')
     await cancel(page).waitFor()
+    await page.getByText(/等待 FTP 确认 · 剩余 \d+ 秒/).waitFor()
+    assert.doesNotMatch(await page.locator('.dsh-ssh-transfer-job-copy small').innerText(), /100%|\/s/)
+    assert.match(await page.locator('.dsh-ssh-transfer-progress i').getAttribute('style'), /scaleX\(0\.99\)/)
     delayList = true; await until(() => delayedList)
     failCancel = true; await cancel(page).click(); await page.getByText('retry cancel', { exact: true }).waitFor()
     assert.equal(manager.get(job.id).state, 'transferring')

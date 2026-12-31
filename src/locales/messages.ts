@@ -1736,6 +1736,18 @@ export const messages = {
     "zh": "等待传输",
     "en": "Waiting to transfer"
   },
+  "file-transfer-workspace.finalizing": {
+    "zh": "正在完成传输…",
+    "en": "Finishing transfer…"
+  },
+  "file-transfer-workspace.confirming": {
+    "zh": "等待 FTP 确认 · 剩余 {0} 秒",
+    "en": "Waiting for FTP confirmation · {0}s left"
+  },
+  "file-transfer-workspace.unconfirmed": {
+    "zh": "FTP 确认超时，重传前请核对目标文件",
+    "en": "FTP confirmation timed out. Verify the destination before retrying."
+  },
   "file-transfer-workspace.scanningDirectories": {
     "zh": "正在扫描目录",
     "en": "Scanning directories"

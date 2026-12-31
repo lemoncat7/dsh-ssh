@@ -1,6 +1,6 @@
 import net from 'node:net'
 
-export async function createFtpServer({ controlReply, rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false, interceptControl, port = 0 } = {}) {
+export async function createFtpServer({ controlReply, transfer, rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false, interceptControl, port = 0 } = {}) {
   const sockets = new Set()
   const commands = []
   const folders = new Set()
@@ -53,6 +53,15 @@ export async function createFtpServer({ controlReply, rootListing, mlsdListing, 
             const address = passive.address()
             socket.write(`229 Entering Extended Passive Mode (|||${address.port}|)\r\n`)
           })
+        } else if (transfer && (verb === 'STOR' || verb === 'RETR')) {
+          passive.close()
+          passiveServers.delete(passive)
+          const data = passiveSocket
+          passiveSocket = undefined
+          sockets.add(data)
+          data.on('close', () => sockets.delete(data))
+          data.on('error', () => {})
+          transfer(verb, socket, data)
         } else if (verb === 'LIST' || verb === 'MLSD') {
           if (earlyData) setTimeout(() => socket.write('150 Opening data connection\r\n'), 30)
           else socket.write('150 Opening data connection\r\n')

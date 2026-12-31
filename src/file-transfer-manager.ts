@@ -26,6 +26,9 @@ export interface TransferJobView {
   skippedFiles: number
   totalBytes: number
   transferredBytes: number
+  finalizing?: boolean
+  confirmationRemainingMs?: number
+  errorCode?: 'FTP_CONFIRMATION_TIMEOUT'
   currentPath?: string
   error?: string
   createdAt: number
@@ -34,7 +37,19 @@ export interface TransferJobView {
 }
 
 interface TransferTask { sourcePath: string; destinationPath: string; kind: 'directory' | 'file'; size: number }
-interface ManagedJob { view: TransferJobView; controller: AbortController; finished: Promise<void>; finish(): void }
+interface ManagedJob { view: TransferJobView; sessions: Set<RemoteFileSystemSession>; controller: AbortController; finished: Promise<void>; finish(): void }
+
+function snapshot(job: ManagedJob): TransferJobView {
+  const view = structuredClone(job.view)
+  if (view.state === 'transferring') {
+    for (const session of job.sessions) {
+      if (session.confirmationDeadline === undefined) continue
+      const remaining = Math.max(0, session.confirmationDeadline - Date.now())
+      view.confirmationRemainingMs = Math.min(view.confirmationRemainingMs ?? Infinity, remaining)
+    }
+  }
+  return view
+}
 
 export class FileTransferManager {
   private readonly jobs = new Map<string, ManagedJob>()
@@ -58,7 +73,7 @@ export class FileTransferManager {
     }
     let finish!: () => void
     const finished = new Promise<void>(resolve => { finish = resolve })
-    this.jobs.set(id, { view, controller: new AbortController(), finished, finish })
+    this.jobs.set(id, { view, sessions: new Set(), controller: new AbortController(), finished, finish })
     if (lifetime) {
       const cancel = (): void => { if (this.jobs.has(id)) this.cancel(id, ownerId) }
       lifetime.addEventListener('abort', cancel, { once: true })
@@ -71,14 +86,14 @@ export class FileTransferManager {
   }
 
   list(ownerId?: string): TransferJobView[] {
-    return [...this.jobs.values()].map(job => job.view).filter(job => ownerId === undefined || job.ownerId === ownerId)
-      .sort((left, right) => right.createdAt - left.createdAt).map(job => structuredClone(job))
+    return [...this.jobs.values()].filter(job => ownerId === undefined || job.view.ownerId === ownerId)
+      .sort((left, right) => right.view.createdAt - left.view.createdAt).map(snapshot)
   }
 
   get(id: string, ownerId?: string): TransferJobView {
-    const job = this.jobs.get(id)?.view
-    if (job === undefined || ownerId !== undefined && job.ownerId !== ownerId) throw Object.assign(new Error('transfer job was not found'), { status: 404 })
-    return structuredClone(job)
+    const job = this.jobs.get(id)
+    if (job === undefined || ownerId !== undefined && job.view.ownerId !== ownerId) throw Object.assign(new Error('transfer job was not found'), { status: 404 })
+    return snapshot(job)
   }
 
   cancel(id: string, ownerId?: string): boolean {
@@ -145,7 +160,7 @@ export class FileTransferManager {
   private async run(job: ManagedJob): Promise<void> {
     const lifetime = new AbortController()
     const signal = AbortSignal.any([job.controller.signal, lifetime.signal])
-    const sessions = new Set<RemoteFileSystemSession>()
+    const { sessions } = job
     let disposed = false
     let closeError: unknown
     const close = (): void => {
@@ -185,7 +200,8 @@ export class FileTransferManager {
         const target = await interrupted(resolveConflict(destination, task.destinationPath, job.view.request.conflictPolicy, signal), signal)
         if (target === undefined) { job.view.skippedFiles += 1; this.emit(job.view); continue }
         await interrupted(destination.ensureDirectory(parentPath(target), signal), signal)
-        await interrupted(transferFile(source, destination, task.sourcePath, target, job, signal), signal)
+        try { await interrupted(transferFile(source, destination, task.sourcePath, target, job, signal), signal) }
+        finally { delete job.view.finalizing }
         job.view.completedFiles += 1; this.emit(job.view)
       }
       signal.throwIfAborted()
@@ -194,6 +210,9 @@ export class FileTransferManager {
     } catch (error) {
       delete job.view.currentPath
       job.view.state = job.controller.signal.aborted ? 'cancelled' : 'failed'
+      if (job.view.state === 'failed' && error instanceof Error && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'FTP_CONFIRMATION_TIMEOUT') {
+        job.view.errorCode = 'FTP_CONFIRMATION_TIMEOUT'
+      }
       job.view.error = job.controller.signal.aborted ? '传输已取消' : errorMessage(error)
       job.view.completedAt = Date.now(); this.emit(job.view)
     } finally {
@@ -227,6 +246,7 @@ async function transferFile(source: RemoteFileSystemSession, destination: Remote
     },
   })
   meter.on('error', () => {})
+  meter.once('end', () => { if (!signal.aborted) job.view.finalizing = true })
   const abort = (): void => { meter.destroy(signal.reason instanceof Error ? signal.reason : new Error('transfer was aborted')) }
   signal.addEventListener('abort', abort, { once: true })
   try {
