@@ -1,6 +1,14 @@
 /** UI-only catalog. Selected English translations adapted from knownasmobin/dsh-ssh PR #2 (MIT).
  * Semantic keys and explicit parameters must never be used for protocol or persisted data. */
 export const messages = {
+  "rename.entry": { "zh": "重命名 {0}", "en": "Rename {0}" },
+  "rename.title": { "zh": "重命名", "en": "Rename" },
+  "rename.name": { "zh": "新名称", "en": "New name" },
+  "rename.invalid": { "zh": "请输入单个名称，不能用 . 或 ..，不能包含路径分隔符、控制字符或首尾空格。", "en": "Use a single name without path separators, control characters or surrounding spaces. Avoid . and .." },
+  "rename.saving": { "zh": "正在重命名…", "en": "Renaming…" },
+  "checksum.copy": { "zh": "复制 {0}", "en": "Copy {0}" },
+  "checksum.copied": { "zh": "已复制", "en": "Copied" },
+  "checksum.failed": { "zh": "复制失败，请手动选择并复制", "en": "Copy failed. Select the value and copy it manually." },
   "new-folder.title": { "zh": "新建文件夹", "en": "New folder" },
   "remote-url.copy": { "zh": "复制 URL", "en": "Copy URL" },
   "remote-url.copyEntry": { "zh": "复制 {0} 的 URL", "en": "Copy URL for {0}" },

@@ -1,3 +1,4 @@
+import type { FileChecksumInfo } from './ftp-checksums.js'
 import { readSftpDownload } from './sftp-download-reader.js'
 import { writeSftpUpload, type UploadOptions } from './sftp-upload-writer.js'
 import path from 'node:path'
@@ -30,7 +31,9 @@ export interface SftpFileHandle {
   close(): void
 }
 
-export interface SftpFilePreview {
+export interface SftpFilePreview extends FileChecksumInfo {
+  modifiedAt?: number
+  modifiedAtText?: string
   path: string
   name: string
   size: number
@@ -155,11 +158,13 @@ class ReusableSftpSession implements RemoteFileSystemSession {
     }, signal)
   }
 
-  move(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<void> {
+  move(sourcePath: string, destinationPath: string, signal?: AbortSignal, authorize?: () => void): Promise<void> {
     return this.run(async () => {
       const source = expandHome(sourcePath.trim(), this.home).replaceAll('\\', '/')
       const destination = expandHome(destinationPath.trim(), this.home).replaceAll('\\', '/')
       if (await sftpPathExists(this.sftp, destination)) throw Object.assign(new Error('destination already contains an entry with this name'), { status: 409 })
+      signal?.throwIfAborted()
+      authorize?.()
       await renameSftp(this.sftp, source, destination)
     }, signal)
   }
@@ -599,6 +604,7 @@ export function mimeTypeFor(value: string): string {
     '.cs': 'text/plain', '.kt': 'text/plain', '.swift': 'text/plain', '.lua': 'text/plain', '.r': 'text/plain', '.ipynb': 'application/json',
     '.lock': 'text/plain', '.sum': 'text/plain', '.diff': 'text/plain', '.patch': 'text/plain', '.rst': 'text/plain', '.adoc': 'text/plain',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
+    '.exe': 'application/vnd.microsoft.portable-executable', '.7z': 'application/x-7z-compressed', '.rar': 'application/vnd.rar',
     '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip', '.tar': 'application/x-tar', '.wasm': 'application/wasm',
   }[extension] ?? 'application/octet-stream'
 }

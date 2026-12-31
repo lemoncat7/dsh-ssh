@@ -184,7 +184,7 @@
 .dsh-ssh-file-table { container: ssh-transfer-table / inline-size; min-width: 0; min-height: 0; overflow: hidden; }
 .dsh-ssh-transfer-queues { min-width: 0; }
 .dsh-ssh-file-table-head,
-.dsh-ssh-file-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 108px 88px; align-items: center; column-gap: 6px; }
+.dsh-ssh-file-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 108px 118px; align-items: center; column-gap: 6px; }
 .dsh-ssh-file-table-head { height: 31px; padding: 0 11px; border-bottom: 1px solid var(--ssh-border); color: var(--ssh-text-subtle); background: transparent; font-size: var(--ssh-type-caption); font-weight: 600; }
 .dsh-ssh-file-table-head > span { min-width: 0; }
 .dsh-ssh-file-table-head button {
@@ -920,18 +920,18 @@
   .dsh-ssh-transfer-panes .dsh-ssh-file-pane + .dsh-ssh-file-pane { border-left: 1px solid var(--ssh-glass-separator); }
   .dsh-ssh-transfer-panes .dsh-ssh-file-pane:nth-child(n) { border-top: 0; }
   .dsh-ssh-file-table-head,
-  .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 86px 88px; }
+  .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 86px 118px; }
   .dsh-ssh-transfer-queue-heading { min-height: 46px; padding-inline: 12px 9px; }
   .dsh-ssh-transfer-job-list { padding-inline: 6px; }
   .dsh-ssh-transfer-job-list article { min-width: 235px; }
   .dsh-ssh-file-pathbar input { font-size: 16px; }
 }
 @container ssh-transfer-table (max-width: 415px) {
-  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 88px; }
+  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 58px 118px; }
   .dsh-ssh-file-table-head > :nth-child(3), .dsh-ssh-file-row > :nth-child(3) { display: none; }
 }
 @container ssh-transfer-table (max-width: 280px) {
-  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 88px; padding-inline: 6px; }
+  .dsh-ssh-file-table-head, .dsh-ssh-file-row { grid-template-columns: minmax(0, 1fr) 118px; padding-inline: 6px; }
   .dsh-ssh-file-table-head > :nth-child(2), .dsh-ssh-file-row > :nth-child(2) { display: none; }
 }
 @container ssh-ftp (max-width: 700px) {

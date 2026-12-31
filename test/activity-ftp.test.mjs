@@ -11,7 +11,7 @@ import { newSessionAccess } from '../lib/session-defaults.js'
 import { EndpointSessionManager } from '../lib/endpoint-session-manager.js'
 import { registerSshApi } from '../lib/api.js'
 
-async function fixture(t, { onConnect, onCreate } = {}) {
+async function fixture(t, { onConnect, onCreate, entries = [], onChecksum } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'ssh-activity-ftp-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = await SshStore.open(join(root, 'state.json'), { allowPublicBind: false, defaultCommandTimeoutMs: 1000, maxOutputChars: 1000 })
@@ -26,8 +26,9 @@ async function fixture(t, { onConnect, onCreate } = {}) {
   const files = { async connect(_id, signal) { connects++; if (onConnect) await onConnect(signal); return {
     endpoint, close() {},
     async createDirectory(path, signal) { await onCreate?.(path, signal) },
-    async list(_path, signal) { if (listGate) await listGate(signal); return { path: '/files', parent: '/', entries: [] } },
+    async list(_path, signal) { if (listGate) await listGate(signal); return { path: '/files', parent: '/', entries } },
     async stat(path) { return { path, name: path.split('/').at(-1), kind: ['/dir','/files'].includes(path) ? 'directory' : 'file', size: path === '/large.md' ? 2_000_000 : (saved.get(path) ?? data).length, modifiedAt: 1 } },
+    async checksums(entry) { return onChecksum?.(entry) ?? {} },
     async download(path, target, signal) { reads++; await pipeline(Readable.from([saved.get(path) ?? data]), target, { signal }) },
     async upload(path, source) { const chunks = []; for await (const chunk of source) chunks.push(Buffer.from(chunk)); saved.set(path, Buffer.concat(chunks)) },
     async move(from, to) { if (saved.has(to)) throw Object.assign(new Error('Destination exists'), {status:409}); saved.set(to,saved.get(from)); saved.delete(from) },
@@ -170,4 +171,40 @@ test('cross-origin pages cannot access FTP preview',async t=>{
   const f=await fixture(t)
   const result=await fetch(f.base+'/file-transfer/preview?'+new URLSearchParams({endpointId:'ftp:f',paneId:'other',path:'/doc.md'}),{headers:{Origin:'https://unrelated.test'}})
   assert.equal(result.status,403);assert.equal(f.connects(),0)
+})
+
+test('FTP metadata needs browse access, rejects stale files and never reads file contents', async t => {
+  let calls = 0
+  const f = await fixture(t, {onChecksum: () => { calls++; return {md5:'a'.repeat(32)} }})
+  const query = { size:String(f.saved.get('/doc.md').length), modifiedAt:'1' }
+  assert.equal((await f.get('checksums','/doc.md',{...query,endpointId:'ftp:hidden'})).status,403)
+  assert.deepEqual(await (await f.get('checksums','/doc.md',{...query,modifiedAt:'2'})).json(),{})
+  assert.deepEqual(await (await f.get('checksums','/doc.md',query)).json(),{md5:'a'.repeat(32)})
+  assert.equal(calls,1)
+  assert.equal(f.reads(),0)
+})
+
+test('remote rename is scoped to one directory and rechecks transfer permission before moving', async t => {
+  const f = await fixture(t, {entries:['doc.md','taken'].map(name=>({name,path:'/files/'+name,kind:'file'}))})
+  const rename = (name,sourceName='doc.md',header=true) => fetch(f.base+'/file-transfer/rename?sessionId=s&endpointId=ftp:f&paneId=folder-pane', {
+    method:'POST',headers:header?{'X-DSH-SSH-Request':'1'}:{},body:JSON.stringify({directory:'/files',sourceName,name}),
+  })
+  assert.equal((await rename('new.md')).status,403)
+  await f.store.update(s => { s.injections[0].filePermission = 'transfer' })
+  assert.equal((await rename('new.md','doc.md',false)).status,403)
+  for (const name of ['../out','.', '..','/a','a\\b','x\r\nDELE /doc.md','', ' a','a'.repeat(256)]) {
+    assert.equal((await rename(name)).status,400)
+    assert.equal((await rename('new.md',name)).status,400)
+  }
+  assert.equal((await rename('taken')).status,409)
+  assert.equal((await rename('other','missing')).status,404)
+  f.setListGate(() => f.store.update(s => { s.injections[0].filePermission = 'browse' }))
+  assert.equal((await rename('new.md')).status,403)
+  assert.ok(f.saved.has('/files/doc.md'))
+  f.setListGate(undefined)
+  await f.store.update(s => { s.injections[0].filePermission = 'transfer' })
+  assert.deepEqual(await (await rename('新名称 1.md')).json(),{path:'/files/新名称 1.md'})
+  assert.ok(f.saved.has('/files/新名称 1.md'))
+  assert.equal(f.saved.has('/files/doc.md'),false)
+  assert.equal(f.reads(),0)
 })

@@ -37,7 +37,7 @@ import { NetworkDialer } from './network-dialer.js'
 import { RemoteFileSystems } from './remote-file-systems.js'
 import { FileTransferManager, type TransferConflictPolicy } from './file-transfer-manager.js'
 import { EndpointSessionManager } from './endpoint-session-manager.js'
-import { createRemoteDirectory, deleteRemoteEntries, moveRemoteEntries, parseDirectoryCreateRequest } from './remote-entry-operations.js'
+import { createRemoteDirectory, deleteRemoteEntries, moveRemoteEntries, parseDirectoryCreateRequest, parseRenameRequest, renameRemoteEntry } from './remote-entry-operations.js'
 import { remoteName, type RemoteFileSystemSession } from './remote-files.js'
 import { openSessionDirectory, type NativeDirectoryController } from './native-directory.js'
 import { scanRemoteTree } from './remote-tree-scan.js'
@@ -248,13 +248,14 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       }
     }
     const scopedSession = url.searchParams.get('sessionId')
+    const renaming = method === 'POST' && segments[1] === 'rename' && segments.length === 2
     const creatingDirectory = method === 'POST' && segments[1] === 'directory' && segments.length === 2
     const authorize = (): void => {
       if (scopedSession === null) return
       const endpointId = requireText(url.searchParams.get('endpointId'), 'endpointId', 110)
       const access = runtime.store.injection(requireText(scopedSession, 'sessionId', 200))
       if (!access || !fileEndpointIds(access).includes(endpointId)) throw httpError(403, '当前会话未授权此文件连接')
-      if ((creatingDirectory || segments[1] === 'upload' || segments[1] === 'download' && url.searchParams.get('inline') !== '1') && !canTransferFiles(access, endpointId)) throw httpError(403, '当前会话仅允许浏览此文件连接，请先开启传输权限')
+      if ((creatingDirectory || renaming || segments[1] === 'upload' || segments[1] === 'download' && url.searchParams.get('inline') !== '1') && !canTransferFiles(access, endpointId)) throw httpError(403, '当前会话仅允许浏览此文件连接，请先开启传输权限')
     }
     authorize()
     const runPane = async <T>(operation: (session: RemoteFileSystemSession, signal: AbortSignal, checkAccess: () => void) => Promise<T>): Promise<void> => {
@@ -273,6 +274,25 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, prefix: strin
       } catch (error) {
         if (!controller.signal.aborted) throw error
       } finally { res.off('close', abort) }
+    }
+    if (renaming) {
+      requireMutationHeader(req)
+      const request = parseRenameRequest(await readObject(req))
+      return runPane((session, signal, checkAccess) => renameRemoteEntry(session, request, signal, checkAccess))
+    }
+    if (method === 'GET' && segments[1] === 'checksums' && segments.length === 2) {
+      const path = requireRawText(url.searchParams.get('path'), 'path', 4096)
+      if (/[\0\r\n]/.test(path)) throw httpError(400, 'Invalid file path')
+      return runPane(async (session, signal, checkAccess) => {
+        if (!session.checksums) return {}
+        const entry = await session.stat(path, signal)
+        checkAccess()
+        if (entry.kind !== 'file' || entry.path !== path || String(entry.size) !== url.searchParams.get('size') ||
+            String(entry.modifiedAt) !== url.searchParams.get('modifiedAt')) return {}
+        const sums = await session.checksums(entry, signal)
+        checkAccess()
+        return sums
+      })
     }
     if (method === 'GET' && segments[1] === 'preview' && segments.length === 2) {
       const path = requireRawText(url.searchParams.get('path'), 'path', 4096)

@@ -8,7 +8,12 @@ export async function readRemoteFilePreview(session: RemoteFileSystemSession, pa
   const entry = await session.stat(path, signal)
   if (entry.kind !== 'file') throw Object.assign(new Error('只能预览普通文件'), { status: 400 })
   const mimeType = mimeTypeFor(entry.path)
-  const base = { path: entry.path, name: entry.name, size: entry.size, mimeType, kind: previewKind(mimeType) }
+  const base: SftpFilePreview = {
+    path: entry.path, name: entry.name, size: entry.size, mimeType, kind: previewKind(mimeType),
+    modifiedAt: entry.modifiedAt, ...(entry.modifiedAtText ? { modifiedAtText: entry.modifiedAtText } : {}),
+    ...(entry.checksums ? { checksums: entry.checksums } : {}),
+    ...(entry.canQueryChecksums ? { canQueryChecksums: true } : {}),
+  }
   const immediate = previewWithoutReading(base)
   if (immediate) return immediate
   const chunks: Buffer[] = []

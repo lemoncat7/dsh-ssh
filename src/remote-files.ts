@@ -1,3 +1,4 @@
+import type { FileChecksumInfo, FileChecksums } from './ftp-checksums.js'
 import type { UploadOptions } from './sftp-upload-writer.js'
 import path from 'node:path'
 import { compareFileNames } from './file-name-compare.js'
@@ -18,7 +19,7 @@ export interface RemoteEndpointView {
   initialPath: string
 }
 
-export interface RemoteFileEntry {
+export interface RemoteFileEntry extends FileChecksumInfo {
   name: string
   path: string
   kind: RemoteFileKind
@@ -39,12 +40,13 @@ export interface RemoteFileSystemSession {
   isClosed?(): boolean
   list(path: string, signal?: AbortSignal): Promise<RemoteDirectoryView>
   stat(path: string, signal?: AbortSignal): Promise<RemoteFileEntry>
+  checksums?(entry: RemoteFileEntry, signal?: AbortSignal): Promise<FileChecksums>
   download(path: string, destination: Writable, signal?: AbortSignal, options?: { size: number; concurrency: number }): Promise<void>
   upload(path: string, source: Readable, overwrite: boolean, signal?: AbortSignal, options?: UploadOptions): Promise<void>
   /** Create exactly one child. Unlike ensureDirectory, an existing target must fail. */
   createDirectory(path: string, signal?: AbortSignal): Promise<void>
   ensureDirectory(path: string, signal?: AbortSignal): Promise<void>
-  move(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<void>
+  move(sourcePath: string, destinationPath: string, signal?: AbortSignal, authorize?: () => void): Promise<void>
   remove(path: string, recursive: boolean, signal?: AbortSignal): Promise<void>
   close(): void
 }

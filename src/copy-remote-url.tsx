@@ -3,7 +3,7 @@ import { IconCheckOutlineRegular, IconCloseOutlineRegular, IconCopyOutlineRegula
 import { t } from './i18n.js'
 import { remoteFileUrl, type RemoteUrlTarget } from './remote-file-url.js'
 
-async function copyText(value: string, button: HTMLButtonElement): Promise<boolean> {
+export async function copyText(value: string, button: HTMLButtonElement): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(value)

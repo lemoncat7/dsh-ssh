@@ -48,7 +48,7 @@ try {
     page.setDefaultTimeout(9000)
     const file = 'setup #1.exe'
     const errors = [], requests = [], entries = [{ name: file, path: '/files/' + file, size: 32, kind: 'file', modifiedAt: 1 }]
-    const downloads = []
+    const downloads = [], renames = [], sums = []
     page.on('download', download => downloads.push(download.suggestedFilename()))
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', async route => {
@@ -63,6 +63,23 @@ try {
       ])
       if (url.pathname.endsWith('/jobs')) return reply([])
       if (url.pathname.endsWith('/preferences')) return reply({ uploadConcurrency: 4, downloadConcurrency: 4 })
+      if (url.pathname.endsWith('/file-transfer/rename')) {
+        const { directory, sourceName, name } = req.postDataJSON()
+        renames.push([query.get('endpointId'),query.get('sessionId'),directory,sourceName,name,req.headers()['x-dsh-ssh-request']])
+        if (name === 'taken') return reply({error:'already exists',code:'RENAME_EXISTS'},409)
+        const entry = entries.find(item=>item.name===sourceName)
+        entry.name = name
+        entry.path = directory + '/' + name
+        return reply({path:entry.path})
+      }
+      if (url.pathname.endsWith('/file-transfer/checksums')) {
+        sums.push([query.get('endpointId'),query.get('sessionId'),query.get('path')])
+        return reply({sha256:'b'.repeat(64)})
+      }
+      if (url.pathname.endsWith('/file-transfer/stat') || url.pathname.endsWith('/file-transfer/preview')) {
+        return reply({...entries[0], ...(query.get('sessionId')==='reader'?{}:{canQueryChecksums:true, checksums:{md5:'a'.repeat(32)}}),
+          ...(url.pathname.endsWith('/preview') ? {kind:'binary',mimeType:'application/zip'} : {})})
+      }
       if (req.method() === 'POST' && url.pathname.endsWith('/file-transfer/directory')) {
         const { directory, name } = req.postDataJSON()
         requests.push([query.get('endpointId'), query.get('sessionId'), directory, name, req.headers()['x-dsh-ssh-request']])
@@ -150,6 +167,36 @@ try {
         assert.equal(downloads.length, 0)
       }
     }
+    if (mode==='ftp'||mode==='transfer') {
+      await grid.getByRole('row').filter({hasText:file}).click()
+      const details = page.locator('.dsh-ssh-remote-details').first()
+      await details.getByText('b'.repeat(64)).waitFor()
+      await details.getByText('a'.repeat(32)).waitFor()
+      assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await details.getByRole('button',{name:'复制 SHA-256'}).click()
+      await page.waitForFunction(async()=>await navigator.clipboard.readText()==='b'.repeat(64))
+      assert.deepEqual(sums,[['ftp:f',mode==='ftp'?'owner':null,'/files/'+file]])
+      assert.equal(downloads.length,0)
+      if(mode==='ftp') await page.getByRole('button',{name:'返回目录'}).click()
+      else await page.keyboard.press('Escape')
+      await details.waitFor({state:'detached'})
+    }
+    const original = grid.getByRole('row').filter({hasText:file})
+    await original.hover()
+    await original.getByRole('button',{name:'重命名 '+file}).click()
+    assert.equal(await input.inputValue(),file)
+    await input.fill('../bad')
+    await input.press('Enter')
+    await dialog.getByRole('alert').waitFor()
+    assert.equal(renames.length,0)
+    await input.fill('taken')
+    await input.press('Enter')
+    await dialog.getByRole('alert').filter({ hasText:'同名' }).waitFor()
+    await input.fill('应用 2.exe')
+    await input.press('Enter')
+    await dialog.waitFor({state:'detached'})
+    await grid.getByRole('row').filter({hasText:'应用 2.exe'}).waitFor()
+    assert.deepEqual(renames[1], [mode === 'ftp' || mode === 'transfer' ? 'ftp:f' : 'sftp:h', mode === 'ftp' || mode === 'sftp' ? 'owner' : null, '/files', file, '应用 2.exe', '1'])
     await button.click()
     await input.fill('资料 1')
     if (mode === 'terminal') {
@@ -171,11 +218,19 @@ try {
       await page.evaluate(() => window.setSession('reader'))
       await dialog.waitFor({ state:'detached' })
       assert.equal(await button.count(), 0)
+      await grid.getByRole('row').filter({hasText:'应用 2.exe'}).waitFor()
+      assert.equal(await grid.locator('.dsh-ssh-rename').count(),0)
+      await grid.getByRole('row').filter({hasText:'应用 2.exe'}).click()
+      const unsupported=page.locator('.dsh-ssh-remote-details').first()
+      await unsupported.waitFor()
+      assert.doesNotMatch(await unsupported.textContent(),/MD5|SHA-256/)
+      assert.equal(sums.length,1)
+      await page.getByRole('button',{name:'返回目录'}).click()
       await grid.click({ button:'right' })
       assert.equal(await menu.count(), 0)
     }
     assert.deepEqual(errors, [])
     await page.close()
-    console.log('PASS toolbar folder creation, no context menu and URL copy in ' + mode)
+    console.log('PASS file details, rename, toolbar folder creation, no context menu and URL copy in ' + mode)
   }
 } finally { await browser.close() }

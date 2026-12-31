@@ -1,6 +1,6 @@
 import net from 'node:net'
 
-export async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false, interceptControl, port = 0 } = {}) {
+export async function createFtpServer({ controlReply, rootListing, mlsdListing, advertiseMlsd = mlsdListing !== undefined, earlyData = false, interceptControl, port = 0 } = {}) {
   const sockets = new Set()
   const commands = []
   const folders = new Set()
@@ -27,6 +27,8 @@ export async function createFtpServer({ rootListing, mlsdListing, advertiseMlsd 
         commands.push(command)
         input = input.slice(end + 2)
         const [verb] = command.split(' ', 1)
+        const custom = controlReply?.(command)
+        if (custom !== undefined) { socket.write(custom + '\r\n'); continue }
         if (verb === 'USER') socket.write('331 Password required\r\n')
         else if (verb === 'PASS') socket.write('230 Logged in\r\n')
         else if (verb === 'FEAT') socket.write(!advertiseMlsd ? '211 No features\r\n' : '211-Features\r\n MLST type*;size*;modify*;\r\n211 End\r\n')

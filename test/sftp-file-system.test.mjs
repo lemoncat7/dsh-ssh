@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
 import { openSftpFileSystemSession } from '../lib/sftp.js'
-import { createRemoteDirectory } from '../lib/remote-entry-operations.js'
+import { createRemoteDirectory, renameRemoteEntry } from '../lib/remote-entry-operations.js'
 
 test('SFTP MKDIR creates a single child of the resolved home and reports write denial', { timeout: 10000 }, async t => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
@@ -23,6 +23,8 @@ test('SFTP MKDIR creates a single child of the resolved home and reports write d
         sftp.name(id, [{ filename: '新目录', longname: '', attrs: { mode: 0o040755, size: 0, mtime: 1, atime: 1 } }])
       })
       sftp.on('CLOSE', id => sftp.status(id, 0))
+      sftp.on('STAT', id => sftp.status(id, 2))
+      sftp.on('RENAME', (id, from, to) => { writes.push([from, to]); sftp.status(id, 0) })
       sftp.on('MKDIR', (id, path) => { writes.push(path); sftp.status(id, path.endsWith('/locked') ? 3 : 0) })
     })))
   })
@@ -40,6 +42,8 @@ test('SFTP MKDIR creates a single child of the resolved home and reports write d
   await assert.rejects(create('新目录'), { status: 409 })
   await assert.rejects(create('locked'), { status: 403, code: 'DIRECTORY_PERMISSION_DENIED' })
   assert.deepEqual(writes, ['/fixture/新目录', '/fixture/locked'])
+  await renameRemoteEntry(session, { directory:'~', sourceName:'新目录', name:'修改 名称' }, t.signal, () => {})
+  assert.deepEqual(writes.at(-1), ['/fixture/新目录', '/fixture/修改 名称'])
 })
 
 test('normalizes a missing SFTP leaf path as a standard not-found result', async t => {

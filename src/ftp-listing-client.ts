@@ -1,9 +1,18 @@
 import { Client, FTPError, type FileInfo } from 'basic-ftp'
 import { FtpListingFormatError, parseFtpListing } from './ftp-listing-parser.js'
+import { checksumCommands } from './ftp-checksums.js'
 
 type DirectoryCommand = 'LIST' | 'MLSD'
 
 export class FtpListingClient extends Client {
+  checksumMethods: ReturnType<typeof checksumCommands> = []
+
+  override async features(): Promise<Map<string, string>> {
+    const features = await super.features()
+    this.checksumMethods = checksumCommands(features)
+    return features
+  }
+
   override parseList = parseFtpListing
   private directoryCommand?: DirectoryCommand
 

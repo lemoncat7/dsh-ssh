@@ -78,3 +78,30 @@ function isRemoteDescendant(parent: string, target: string): boolean {
 }
 function comparableRemotePath(value: string): string { return normalizeRemotePath(value).replace(/\/{2,}/g, '/').replace(/\/$/, '') || '/' }
 function operationError(status: number, message: string): Error { return Object.assign(new Error(message), { status }) }
+
+export function parseRenameRequest(input: Record<string, unknown>) {
+  const { sourceName } = input
+  if (!isRemoteDirectoryName(sourceName)) throw operationError(400, 'Invalid original name')
+  return { ...parseDirectoryCreateRequest(input), sourceName }
+}
+
+export async function renameRemoteEntry(session: RemoteFileSystemSession, request: ReturnType<typeof parseRenameRequest>, signal: AbortSignal, authorize: () => void): Promise<{ path: string }> {
+  signal.throwIfAborted()
+  authorize()
+  const parent = await session.list(request.directory, signal)
+  signal.throwIfAborted()
+  authorize()
+  const source = parent.entries.find(entry => entry.name === request.sourceName)
+  if (!source || source.path !== remoteJoin(parent.path, request.sourceName)) throw operationError(404, 'The original file or folder was not found')
+  if (request.sourceName === request.name) return { path: source.path }
+  const path = remoteJoin(parent.path, request.name)
+  if (path.length > 4096 || /[\0\r\n]/.test(path)) throw operationError(400, 'Invalid remote path')
+  const conflict = () => Object.assign(operationError(409, 'A file or folder with this name already exists'), { code: 'RENAME_EXISTS' })
+  if (parent.entries.some(entry => entry.name === request.name)) throw conflict()
+  try { await session.move(source.path, path, signal, authorize) }
+  catch (error) {
+    if (error instanceof Error && /already (contains|exists)|file exists|已存在/i.test(error.message)) throw conflict()
+    throw error
+  }
+  return { path }
+}

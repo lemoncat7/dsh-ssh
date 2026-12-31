@@ -1,3 +1,4 @@
+import type { FileChecksumInfo, FileChecksums } from './ftp-checksums.js'
 export const SSH_API = '/ssh-local/v1'
 import { createBrowserTransfer, registerBrowserTransferCancellation, updateBrowserTransfer } from './browser-transfers.js'
 import { readUploadConcurrency, readDownloadConcurrency, saveUploadConcurrency, saveDownloadConcurrency } from './transfer-concurrency.js'
@@ -94,9 +95,9 @@ export interface ActivityTerminalView {
 }
 export interface ActivityView { injection: InjectionView | null; profiles: ActivityProfileView[]; terminals: ActivityTerminalView[]; browsingRevision?: string }
 export interface TerminalOpenedEvent { type: 'terminal-opened'; sessionId: string; terminalId: string; profileId: string; createdAt: number }
-export interface SftpEntryView { name: string; path: string; kind: 'directory' | 'file' | 'symlink' | 'other'; navigable?: boolean; size: number; modifiedAt: number; modifiedAtText?: string }
+export interface SftpEntryView extends FileChecksumInfo { name: string; path: string; kind: 'directory' | 'file' | 'symlink' | 'other'; navigable?: boolean; size: number; modifiedAt: number; modifiedAtText?: string }
 export interface SftpDirectoryView { path: string; parent: string | null; entries: SftpEntryView[] }
-export interface SftpFilePreviewView { path: string; name: string; size: number; mimeType: string; kind: 'text' | 'image' | 'pdf' | 'binary'; text?: string; truncated?: boolean; contentHash?: string; previewUnavailable?: 'too-large' | 'unreadable' }
+export interface SftpFilePreviewView extends FileChecksumInfo { modifiedAt?: number; modifiedAtText?: string; path: string; name: string; size: number; mimeType: string; kind: 'text' | 'image' | 'pdf' | 'binary'; text?: string; truncated?: boolean; contentHash?: string; previewUnavailable?: 'too-large' | 'unreadable' }
 
 export interface MarkdownSaveInput { path: string; text: string; expectedHash: string }
 export function saveLocalWorkspaceMarkdown(sessionId: string, input: MarkdownSaveInput): Promise<{ contentHash: string }> {
@@ -149,10 +150,23 @@ export function loadFileEndpointDirectory(paneId: string, endpointId: string, pa
   return api(`/file-transfer/directory?${query.toString()}`)
 }
 export interface FilePaneTarget { paneId: string; endpointId: string; sessionId?: string }
-export function createFileEndpointDirectory(target: FilePaneTarget, directory: string, name: string, signal: AbortSignal): Promise<{ path: string }> {
+function filePaneQuery(target: FilePaneTarget): URLSearchParams {
   const query = new URLSearchParams({ paneId: target.paneId, endpointId: target.endpointId })
   if (target.sessionId !== undefined) query.set('sessionId', target.sessionId)
-  return api(`/file-transfer/directory?${query}`, { method: 'POST', body: JSON.stringify({ directory, name }), signal })
+  return query
+}
+export function loadFileChecksums(target: FilePaneTarget, file: { path: string; size: number; modifiedAt: number }, signal: AbortSignal): Promise<FileChecksums> {
+  const query = filePaneQuery(target)
+  query.set('path', file.path)
+  query.set('size', String(file.size))
+  query.set('modifiedAt', String(file.modifiedAt))
+  return api(`/file-transfer/checksums?${query}`, { signal })
+}
+export function renameFileEndpointEntry(target: FilePaneTarget, directory: string, sourceName: string, name: string, signal: AbortSignal): Promise<{ path: string }> {
+  return api(`/file-transfer/rename?${filePaneQuery(target)}`, { method: 'POST', body: JSON.stringify({ directory, sourceName, name }), signal })
+}
+export function createFileEndpointDirectory(target: FilePaneTarget, directory: string, name: string, signal: AbortSignal): Promise<{ path: string }> {
+  return api(`/file-transfer/directory?${filePaneQuery(target)}`, { method: 'POST', body: JSON.stringify({ directory, name }), signal })
 }
 export function activityFileQuery(sessionId: string, endpointId: string, paneId: string, path: string): string {
   return new URLSearchParams({ sessionId, endpointId, paneId, path }).toString()

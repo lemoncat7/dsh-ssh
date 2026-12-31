@@ -9,6 +9,7 @@ import { NetworkDialer } from './network-dialer.js'
 import type { RemoteDirectoryView, RemoteEndpointView, RemoteFileEntry, RemoteFileSystemAdapter, RemoteFileSystemSession } from './remote-files.js'
 import { endpointId, remoteJoin, remoteName, remoteParent, sortRemoteEntries } from './remote-files.js'
 import { SshStore } from './store.js'
+import { queryFtpChecksums, type FileChecksumInfo, type FileChecksums } from './ftp-checksums.js'
 import { FtpListingClient } from './ftp-listing-client.js'
 
 export class FtpFileSystemAdapter implements RemoteFileSystemAdapter {
@@ -49,7 +50,7 @@ export async function connectFtpProfile(profile: FtpProfile, password: string, d
 class FtpFileSystemSession implements RemoteFileSystemSession {
   private closed = false
   private operationSignal: AbortSignal | undefined
-  private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: Client, dialer: NetworkDialer) {
+  private constructor(readonly endpoint: RemoteEndpointView, private readonly profile: FtpProfile, private readonly client: FtpListingClient, dialer: NetworkDialer) {
     client.prepareTransfer = createPassiveTransfer(profile, dialer, () => this.operationSignal)
   }
 
@@ -109,7 +110,14 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
     const match = info === undefined ? undefined : ftpEntry(resolved, info)
     if (match === undefined) throw Object.assign(new Error(`remote path ${value} was not found`), { status: 404 })
     if (match.kind === 'symlink' || match.kind === 'other') match.navigable = await this.isDirectory(match.path, signal)
+    if (match.kind === 'file' && this.client.checksumMethods.some(({ key }) => !match.checksums?.[key])) match.canQueryChecksums = true
     return match
+  }
+
+  async checksums(entry: RemoteFileEntry, signal?: AbortSignal): Promise<FileChecksums> {
+    if (entry.kind !== 'file') return {}
+    return this.run(() => queryFtpChecksums(this.client.checksumMethods, entry.path, entry.size, entry.checksums ?? {},
+      command => this.client.sendIgnoringError(command)), signal)
   }
 
   async download(value: string, destination: Writable, signal?: AbortSignal): Promise<void> {
@@ -134,9 +142,10 @@ class FtpFileSystemSession implements RemoteFileSystemSession {
 
   async ensureDirectory(value: string, signal?: AbortSignal): Promise<void> { await this.run(() => this.client.ensureDir(value), signal) }
 
-  async move(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<void> {
+  async move(sourcePath: string, destinationPath: string, signal?: AbortSignal, authorize?: () => void): Promise<void> {
     try { await this.stat(destinationPath, signal); throw Object.assign(new Error('destination already contains an entry with this name'), { status: 409 }) }
     catch (error) { if ((error as { status?: number }).status !== 404) throw error }
+    authorize?.()
     await this.run(() => this.client.rename(sourcePath, destinationPath), signal)
   }
 
@@ -257,8 +266,9 @@ function parsePasvPort(message: string): number {
   return port
 }
 
-function ftpEntry(directory: string, entry: FileInfo): RemoteFileEntry {
+function ftpEntry(directory: string, entry: FileInfo & FileChecksumInfo): RemoteFileEntry {
   return {
+    ...(entry.checksums ? { checksums: entry.checksums } : {}),
     name: entry.name, path: remoteJoin(directory, entry.name),
     kind: entry.isDirectory ? 'directory' : entry.isFile ? 'file' : entry.isSymbolicLink ? 'symlink' : 'other',
     size: Number.isFinite(entry.size) && entry.size >= 0 ? entry.size : 0,

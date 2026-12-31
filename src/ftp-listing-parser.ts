@@ -1,3 +1,4 @@
+import { listingChecksums } from './ftp-checksums.js'
 import { FileInfo, FileType } from 'basic-ftp'
 import * as dos from 'basic-ftp/dist/parseListDOS.js'
 import * as mlsd from 'basic-ftp/dist/parseListMLSD.js'
@@ -49,6 +50,10 @@ export function parseFtpListing(text: string): FileInfo[] {
         try { entry = mlsd.parseLine(line) }
         catch { throw new FtpListingFormatError() }
         if (entry && entry.type === FileType.Unknown && !entry.rawModifiedAt && !entry.size) throw new FtpListingFormatError()
+        if (entry?.isFile) {
+          const checksums = listingChecksums(line.slice(0, split))
+          if (checksums) Object.assign(entry, { checksums })
+        }
         mlsdRecord = true
       } else throw new FtpListingFormatError()
     }
